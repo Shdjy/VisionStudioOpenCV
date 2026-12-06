@@ -110,3 +110,96 @@ std::string CppCodeGenerator::Generate(const PipelineManager& pipeline, const st
 
     return ss.str();
 }
+
+std::string CppCodeGenerator::GenerateFlow(const FlowGraph& flowGraph, const std::string& inputImagePath) const
+{
+    std::stringstream ss;
+    ss << "/**\n"
+       << " * 由 VisionStudio OpenCV 自动生成的 DAG 流程图 C++ 代码\n"
+       << " */\n\n"
+       << "#include <opencv2/opencv.hpp>\n"
+       << "#include <iostream>\n"
+       << "#include <chrono>\n\n"
+       << "int main(int argc, char** argv)\n"
+       << "{\n"
+       << "    std::string imagePath = (argc > 1) ? argv[1] : \"" << inputImagePath << "\";\n"
+       << "    cv::Mat src = cv::imread(imagePath);\n"
+       << "    if (src.empty()) { return -1; }\n\n";
+
+    std::vector<std::string> order;
+    std::string sortErr;
+    if (!flowGraph.TopologicalSort(order, sortErr))
+    {
+        ss << "    // 拓扑排序失败: " << sortErr << "\n    return -1;\n}\n";
+        return ss.str();
+    }
+
+    std::map<std::string, std::map<std::string, std::string>> nodeOutVars;
+    std::string lastImgVar = "src";
+    int stepNum = 0;
+
+    for (const auto& nodeId : order)
+    {
+        const FlowGraphNode* gn = flowGraph.FindNode(nodeId);
+        if (!gn || !gn->Node || !gn->Enabled)
+        {
+            continue;
+        }
+        stepNum++;
+        std::map<std::string, std::string> inputVars;
+        for (const auto& edge : flowGraph.GetEdges())
+        {
+            if (edge.TargetNodeId == nodeId)
+            {
+                auto srcIt = nodeOutVars.find(edge.SourceNodeId);
+                if (srcIt != nodeOutVars.end())
+                {
+                    auto pIt = srcIt->second.find(edge.SourcePort);
+                    if (pIt != srcIt->second.end())
+                    {
+                        inputVars[edge.TargetPort] = pIt->second;
+                    }
+                }
+            }
+        }
+        if (inputVars.find("in") == inputVars.end())
+        {
+            inputVars["in"] = "src";
+        }
+
+        std::map<std::string, std::string> outputVars;
+        for (const auto& p : gn->Node->GetOutputPorts())
+        {
+            std::string varName = "n" + std::to_string(stepNum) + "_" + p.Name;
+            outputVars[p.Name] = varName;
+            if (p.Type == PortDataType::Image)
+            {
+                lastImgVar = varName;
+            }
+        }
+        nodeOutVars[nodeId] = outputVars;
+
+        ss << "    // --- Step " << stepNum << ": " << gn->Node->GetDisplayName() << " ---\n";
+        for (const auto& p : gn->Node->GetOutputPorts())
+        {
+            if (p.Type == PortDataType::Image && gn->Node->GetTypeName() != "ImageSource")
+            {
+                ss << "    cv::Mat " << outputVars[p.Name] << ";\n";
+            }
+        }
+        std::string chunk = gn->Node->GenerateCppCode(inputVars, outputVars);
+        std::istringstream cs(chunk);
+        std::string line;
+        while (std::getline(cs, line))
+        {
+            ss << "    " << line << "\n";
+        }
+        ss << "\n";
+    }
+
+    ss << "    cv::imshow(\"VisionStudio Flow Output\", " << lastImgVar << ");\n"
+       << "    cv::waitKey(0);\n"
+       << "    return 0;\n"
+       << "}\n";
+    return ss.str();
+}

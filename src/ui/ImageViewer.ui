@@ -56,20 +56,20 @@
       <item>
        <widget class="QToolButton" name="btnZoomIn">
         <property name="toolTip">
-         <string>放大图像</string>
+         <string>放大图像 (滚轮向上)</string>
         </property>
-        <property name="text">
-         <string>🔍+ 放大</string>
+        <property name="toolButtonStyle">
+         <enum>Qt::ToolButtonIconOnly</enum>
         </property>
        </widget>
       </item>
       <item>
        <widget class="QToolButton" name="btnZoomOut">
         <property name="toolTip">
-         <string>缩小图像</string>
+         <string>缩小图像 (滚轮向下)</string>
         </property>
-        <property name="text">
-         <string>🔍- 缩小</string>
+        <property name="toolButtonStyle">
+         <enum>Qt::ToolButtonIconOnly</enum>
         </property>
        </widget>
       </item>
@@ -78,8 +78,8 @@
         <property name="toolTip">
          <string>自适应窗口大小</string>
         </property>
-        <property name="text">
-         <string>↔ 自适应</string>
+        <property name="toolButtonStyle">
+         <enum>Qt::ToolButtonIconOnly</enum>
         </property>
        </widget>
       </item>
@@ -88,28 +88,8 @@
         <property name="toolTip">
          <string>1:1 原始像素大小</string>
         </property>
-        <property name="text">
-         <string>1:1 原始</string>
-        </property>
-       </widget>
-      </item>
-      <item>
-       <widget class="Line" name="lineSepProfile">
-        <property name="orientation">
-         <enum>Qt::Vertical</enum>
-        </property>
-       </widget>
-      </item>
-      <item>
-       <widget class="QToolButton" name="btnLineProfile">
-        <property name="toolTip">
-         <string>开启/关闭交互式测线灰度剖面分析 (Profile Line / 快捷键 L)</string>
-        </property>
-        <property name="text">
-         <string>📏 测线剖面</string>
-        </property>
-        <property name="checkable">
-         <bool>true</bool>
+        <property name="toolButtonStyle">
+         <enum>Qt::ToolButtonIconOnly</enum>
         </property>
        </widget>
       </item>
@@ -121,35 +101,28 @@
        </widget>
       </item>
       <item>
-       <widget class="QLabel" name="lblMode">
-        <property name="text">
-         <string>对比模式:</string>
-        </property>
-       </widget>
-      </item>
-      <item>
        <widget class="QComboBox" name="comboCompareMode">
         <property name="toolTip">
-         <string>选择图像显示与原图对比模式</string>
+         <string>对比模式：选择单图显示或与原图对比方式</string>
         </property>
         <item>
          <property name="text">
-          <string>单图显示 (Single View)</string>
+          <string>单图显示</string>
          </property>
         </item>
         <item>
          <property name="text">
-          <string>卷帘分屏对比 (Split Slider)</string>
+          <string>卷帘对比</string>
          </property>
         </item>
         <item>
          <property name="text">
-          <string>左右独立对比 (Side-by-Side)</string>
+          <string>左右对比</string>
          </property>
         </item>
         <item>
          <property name="text">
-          <string>上下独立对比 (Top-Bottom)</string>
+          <string>上下对比</string>
          </property>
         </item>
        </widget>
@@ -157,10 +130,10 @@
       <item>
        <widget class="QToolButton" name="btnSyncViews">
         <property name="toolTip">
-         <string>开启/关闭双图同步联动缩放与平移 (开启时协同移动，关闭时单张独立放大对比)</string>
+         <string>开启/关闭双图同步联动缩放与平移</string>
         </property>
-        <property name="text">
-         <string>🔗 同步联动</string>
+        <property name="toolButtonStyle">
+         <enum>Qt::ToolButtonIconOnly</enum>
         </property>
         <property name="checkable">
          <bool>true</bool>

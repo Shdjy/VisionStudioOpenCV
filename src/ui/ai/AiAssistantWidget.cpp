@@ -2,6 +2,7 @@
 #include "ui_AiAssistantWidget.h"
 #include "AiSettingsDialog.h"
 #include "../../ai/OperatorKnowledgeBase.h"
+#include "../../core/FlowNodeRegistry.h"
 #include "../../core/OpRegistry.h"
 #include "../../utils/IconUtils.h"
 #include "../../utils/Logger.h"
@@ -380,7 +381,7 @@ void AiAssistantWidget::OnGeneratePlanClicked()
 void AiAssistantWidget::UpdateActionCardStatus()
 {
     ui->btnApplyTask->setEnabled(_lastPlan.IsValid && _lastPlan.HasDetectionTask);
-    ui->btnApplyPipeline->setEnabled(_lastPlan.IsValid && _lastPlan.HasPipeline);
+    ui->btnApplyPipeline->setEnabled(_lastPlan.IsValid && (_lastPlan.HasPipeline || _lastPlan.HasFlowGraph));
 }
 
 void AiAssistantWidget::OnToggleThinkingClicked()
@@ -417,9 +418,71 @@ void AiAssistantWidget::OnApplyDetectionTaskClicked()
 
 void AiAssistantWidget::OnApplyPipelineClicked()
 {
-    if (!_lastPlan.IsValid || !_lastPlan.HasPipeline)
+    if (!_lastPlan.IsValid || (!_lastPlan.HasPipeline && !_lastPlan.HasFlowGraph))
     {
-        QMessageBox::warning(this, "提示", "当前方案中不包含流水线步骤配置。");
+        QMessageBox::warning(this, "提示", "当前方案中不包含流程图或流水线步骤配置。");
+        return;
+    }
+
+    if (_flowGraph)
+    {
+        if (_lastPlan.HasFlowGraph)
+        {
+            std::string err;
+            if (_flowGraph->FromJson(_lastPlan.FlowGraphJson, err))
+            {
+                _flowGraph->AutoLayout();
+                emit PipelineStepsApplied();
+                QMessageBox::information(this, "应用成功", "已成功将 AI 规划的 DAG 流程图载入主画布！");
+                return;
+            }
+        }
+
+        // 线性步骤转换为 DAG 链
+        _flowGraph->Clear();
+        std::string prevId = _flowGraph->AddNode(FlowNodeRegistry::Instance().Create("ImageSource"), QPointF(60, 120));
+        int addedCount = 0;
+        for (int i = 0; i < _lastPlan.PipelineSteps.size(); ++i)
+        {
+            QJsonObject sObj = _lastPlan.PipelineSteps[i].toObject();
+            std::string opName = sObj["name"].toString().toStdString();
+            auto node = FlowNodeRegistry::Instance().Create(opName);
+            if (!node)
+            {
+                continue;
+            }
+            QJsonObject params = sObj["parameters"].toObject();
+            for (auto& p : node->GetParameters())
+            {
+                QString pName = QString::fromStdString(p.Name);
+                if (params.contains(pName))
+                {
+                    if (p.Type == ParamType::IntSlider || p.Type == ParamType::ComboBox)
+                    {
+                        node->SetParameter(p.Name, params[pName].toInt());
+                    }
+                    else if (p.Type == ParamType::DoubleSlider)
+                    {
+                        node->SetParameter(p.Name, params[pName].toDouble());
+                    }
+                    else if (p.Type == ParamType::CheckBox)
+                    {
+                        node->SetParameter(p.Name, params[pName].toBool());
+                    }
+                }
+            }
+            std::string curId = _flowGraph->AddNode(std::move(node), QPointF(60 + (i + 1) * 260, 120));
+            std::string eErr;
+            _flowGraph->AddEdge(prevId, "out", curId, "in", eErr);
+            prevId = curId;
+            addedCount++;
+        }
+
+        emit PipelineStepsApplied();
+        QMessageBox::information(
+            this,
+            "应用成功",
+            QString("已成功将 %1 个节点自动连线并载入算法流程图！").arg(addedCount));
         return;
     }
 

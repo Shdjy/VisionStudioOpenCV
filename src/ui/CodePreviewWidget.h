@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QWidget>
+#include "../bll/FlowGraph.h"
 #include "../bll/PipelineManager.h"
 #include "../codegen/CppCodeGenerator.h"
 #include "../codegen/PythonCodeGenerator.h"
@@ -18,6 +19,7 @@ public:
     ~CodePreviewWidget() override;
 
     void SetPipelineManager(PipelineManager* pipelineMgr);
+    void SetFlowGraph(FlowGraph* flowGraph);
 
     QSize sizeHint() const override { return QSize(700, 220); }
     QSize minimumSizeHint() const override { return QSize(300, 140); }
@@ -33,6 +35,7 @@ private slots:
 private:
     Ui::CodePreviewWidget* ui;
     PipelineManager* _pipelineMgr = nullptr;
+    FlowGraph* _flowGraph = nullptr;
     CppCodeGenerator _cppGen;
     PythonCodeGenerator _pyGen;
     int _currentLanguageIndex = 0; // 0: C++, 1: Python

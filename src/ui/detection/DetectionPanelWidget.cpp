@@ -12,9 +12,8 @@ DetectionPanelWidget::DetectionPanelWidget(
 {
     ui->setupUi(this);
 
-    // 设置表格表头
     ui->tableResults->setColumnCount(6);
-    ui->tableResults->setHorizontalHeaderLabels({ "序号", "类别", "位置 (X, Y, W, H)", "面积/尺寸 (px)", "置信度", "判定" });
+    ui->tableResults->setHorizontalHeaderLabels({ "序号", "来源/类别", "位置或节点", "面积/耗时", "置信度/指标", "判定" });
     ui->tableResults->horizontalHeader()->setStretchLastSection(true);
 
     if (_taskManager)
@@ -35,6 +34,55 @@ DetectionPanelWidget::DetectionPanelWidget(
 DetectionPanelWidget::~DetectionPanelWidget()
 {
     delete ui;
+}
+
+void DetectionPanelWidget::SetFlowGraph(FlowGraph* flowGraph)
+{
+    _flowGraph = flowGraph;
+    if (_flowGraph)
+    {
+        connect(_flowGraph, &FlowGraph::GraphChanged, this, &DetectionPanelWidget::RefreshFlowStatus);
+    }
+    RefreshFlowStatus();
+}
+
+void DetectionPanelWidget::RefreshFlowStatus()
+{
+    if (!_flowGraph)
+    {
+        ui->lblFlowBindingInfo->setText("尚未绑定算法流程图。");
+        return;
+    }
+
+    int nodeCount = _flowGraph->GetNodeCount();
+    int edgeCount = static_cast<int>(_flowGraph->GetEdges().size());
+    bool hasVerdict = false;
+    bool hasLocate = false;
+    for (const auto& n : _flowGraph->GetNodes())
+    {
+        if (!n || !n->Node)
+        {
+            continue;
+        }
+        const std::string t = n->Node->GetTypeName();
+        if (t == "FinalVerdict" || t == "ThresholdCompare" || t == "LogicGate" ||
+            t == "BlobInspection" || t == "SurfaceDefectInspection" || t == "CaliperMeasure")
+        {
+            hasVerdict = true;
+        }
+        if (t == "TemplateLocate" || t == "CircleLocate")
+        {
+            hasLocate = true;
+        }
+    }
+
+    ui->lblFlowBindingInfo->setText(
+        QString("已绑定当前算法流程图: %1 个节点 / %2 条连线 | 定位能力: %3 | 内置判定: %4\n"
+                "提示：质检识别结果将实时执行并验证上述手动编辑的流程图。")
+            .arg(nodeCount)
+            .arg(edgeCount)
+            .arg(hasLocate ? "✔ 已配置" : "未配置")
+            .arg(hasVerdict ? "✔ 已配置(优先以流程判定为准)" : "未配置(将按兜底规则判定)"));
 }
 
 void DetectionPanelWidget::SetSourceImage(const cv::Mat& img)
@@ -90,29 +138,6 @@ void DetectionPanelWidget::LoadTaskToUi(const DetectionTask* task)
         return;
     }
 
-    QJsonObject cfg = task->Configuration;
-
-    // 阈值方式
-    QString tm = cfg["thresholdMethod"].toString("Otsu");
-    int tmIdx = ui->cbThreshMethod->findText(tm, Qt::MatchStartsWith);
-    if (tmIdx >= 0)
-    {
-        ui->cbThreshMethod->setCurrentIndex(tmIdx);
-    }
-
-    // 阈值/灵敏度
-    if (task->Type == DetectionTaskType::ObjectCounting)
-    {
-        ui->sbThreshold->setValue(cfg["manualThreshold"].toInt(128));
-        ui->sbMinArea->setValue(cfg["minArea"].toDouble(30.0));
-    }
-    else if (task->Type == DetectionTaskType::DefectDetection)
-    {
-        ui->sbThreshold->setValue(cfg["diffThreshold"].toInt(25));
-        ui->sbMinArea->setValue(cfg["minDefectArea"].toDouble(15.0));
-    }
-
-    // 规则参数
     for (int i = 0; i < task->Rules.size(); ++i)
     {
         QJsonObject r = task->Rules[i].toObject();
@@ -134,34 +159,6 @@ void DetectionPanelWidget::SaveUiToTask(DetectionTask* task)
         return;
     }
 
-    QJsonObject cfg = task->Configuration;
-    QString tmText = ui->cbThreshMethod->currentText();
-    if (tmText.startsWith("Otsu"))
-    {
-        cfg["thresholdMethod"] = "Otsu";
-    }
-    else if (tmText.startsWith("Adaptive"))
-    {
-        cfg["thresholdMethod"] = "Adaptive";
-    }
-    else
-    {
-        cfg["thresholdMethod"] = "Manual";
-    }
-
-    if (task->Type == DetectionTaskType::ObjectCounting)
-    {
-        cfg["manualThreshold"] = ui->sbThreshold->value();
-        cfg["minArea"] = ui->sbMinArea->value();
-    }
-    else if (task->Type == DetectionTaskType::DefectDetection)
-    {
-        cfg["diffThreshold"] = ui->sbThreshold->value();
-        cfg["minDefectArea"] = ui->sbMinArea->value();
-    }
-    task->Configuration = cfg;
-
-    // 同步规则
     QJsonArray rules = task->Rules;
     for (int i = 0; i < rules.size(); ++i)
     {
@@ -206,7 +203,7 @@ void DetectionPanelWidget::OnDeleteTaskClicked()
     }
     else
     {
-        QMessageBox::information(this, "提示", "系统中至少需保留一个检测任务模板。");
+        QMessageBox::information(this, "提示", "系统中至少需保留一个质检方案模板。");
     }
 }
 
@@ -223,82 +220,124 @@ void DetectionPanelWidget::RunCurrentDetection()
         return;
     }
 
-    if (!_taskManager)
+    if (!_flowGraph || _flowGraph->GetNodeCount() == 0)
     {
+        QMessageBox::warning(this, "流程为空", "当前算法流程图为空！\n请先在左侧“算法流程图”中编排算子，或点击“标准定位质检模板”快速体验。");
         return;
     }
 
-    DetectionTask* activeTask = _taskManager->GetActiveTask();
-    if (!activeTask)
+    DetectionTask* activeTask = _taskManager ? _taskManager->GetActiveTask() : nullptr;
+    if (activeTask)
     {
-        return;
+        SaveUiToTask(activeTask);
     }
 
-    // 将界面修改的值同步至当前任务
-    SaveUiToTask(activeTask);
-
+    const DetectionTask* fallbackRules = ui->chkUseFallbackRules->isChecked() ? activeTask : nullptr;
     DetectionResult result;
     InspectionDecision decision;
     std::string errMsg;
 
-    bool ok = DetectionExecutor::ExecuteTask(_sourceImage, *activeTask, result, decision, errMsg);
+    bool ok = DetectionExecutor::ExecuteFlowGraph(_sourceImage, *_flowGraph, fallbackRules, result, decision, errMsg);
     if (!ok)
     {
         ui->lblVerdict->setStyleSheet("font-size: 16px; font-weight: bold; padding: 6px; border-radius: 4px; background-color: #b71c1c; color: white;");
-        ui->lblVerdict->setText("执行错误 (ERROR)");
+        ui->lblVerdict->setText("流程执行错误 (ERROR)");
         ui->lblVerdictReasons->setText(QString::fromStdString(errMsg));
+        DisplayResult(result, decision);
         return;
     }
 
     DisplayResult(result, decision);
-
     emit DetectionExecuted(result.Visualization);
 }
 
 void DetectionPanelWidget::DisplayResult(const DetectionResult& result, const InspectionDecision& decision)
 {
-    // 更新判定横幅
-    if (decision.IsOK())
+    if (decision.Status == InspectionStatus::Error)
+    {
+        ui->lblVerdict->setStyleSheet("font-size: 18px; font-weight: bold; padding: 6px; border-radius: 4px; background-color: #b71c1c; color: white;");
+        ui->lblVerdict->setText("✘ 流程异常 [ ERROR ]");
+    }
+    else if (decision.IsOK())
     {
         ui->lblVerdict->setStyleSheet("font-size: 18px; font-weight: bold; padding: 6px; border-radius: 4px; background-color: #2e7d32; color: white;");
-        ui->lblVerdict->setText("✔ 判定合格 [ PASS / OK ]");
+        ui->lblVerdict->setText("✔ 流程验证合格 [ PASS / OK ]");
     }
     else
     {
         ui->lblVerdict->setStyleSheet("font-size: 18px; font-weight: bold; padding: 6px; border-radius: 4px; background-color: #c62828; color: white;");
-        ui->lblVerdict->setText("✘ 判定不合格 [ FAIL / NG ]");
+        ui->lblVerdict->setText("✘ 流程验证不合格 [ FAIL / NG ]");
     }
 
-    QString reasonsText = "耗时: " + QString::number(result.ExecutionTimeMs, 'f', 1) + " ms\n";
+    QString reasonsText = "流程总耗时: " + QString::number(result.ExecutionTimeMs, 'f', 1) + " ms\n";
     for (const auto& r : decision.Reasons)
     {
         reasonsText += "• " + QString::fromStdString(r) + "\n";
     }
     ui->lblVerdictReasons->setText(reasonsText.trimmed());
 
-    // 填充明细表格
     ui->tableResults->setRowCount(0);
 
-    // 目标项
+    // 1. 流程节点级判定与耗时明细
+    QJsonArray nodeMetrics = result.Statistics["nodeMetrics"].toArray();
+    for (int i = 0; i < nodeMetrics.size(); ++i)
+    {
+        QJsonObject m = nodeMetrics[i].toObject();
+        int verdict = m["verdict"].toInt(0);
+        if (verdict == 0 && m["errorMessage"].toString().isEmpty())
+        {
+            continue;
+        }
+        int row = ui->tableResults->rowCount();
+        ui->tableResults->insertRow(row);
+        ui->tableResults->setItem(row, 0, new QTableWidgetItem(QString::number(row + 1)));
+        ui->tableResults->setItem(row, 1, new QTableWidgetItem("[流程节点]"));
+        ui->tableResults->setItem(row, 2, new QTableWidgetItem(m["displayName"].toString()));
+        ui->tableResults->setItem(row, 3, new QTableWidgetItem(QString::number(m["durationMs"].toDouble(), 'f', 1) + " ms"));
+        ui->tableResults->setItem(row, 4, new QTableWidgetItem(m["verdictReason"].toString()));
+
+        QString vText = "OK";
+        QColor vColor(76, 175, 80);
+        if (verdict == 2)
+        {
+            vText = "NG";
+            vColor = QColor(244, 67, 54);
+        }
+        else if (verdict == 3)
+        {
+            vText = "跳过";
+            vColor = QColor(158, 158, 158);
+        }
+        else if (verdict == 4)
+        {
+            vText = "ERR";
+            vColor = QColor(255, 152, 0);
+        }
+        auto* statusItem = new QTableWidgetItem(vText);
+        statusItem->setForeground(QBrush(vColor));
+        ui->tableResults->setItem(row, 5, statusItem);
+    }
+
+    // 2. 结构化目标项
     for (size_t i = 0; i < result.Objects.size(); ++i)
     {
         const auto& obj = result.Objects[i];
         int row = ui->tableResults->rowCount();
         ui->tableResults->insertRow(row);
 
-        ui->tableResults->setItem(row, 0, new QTableWidgetItem(QString::number(i + 1)));
+        ui->tableResults->setItem(row, 0, new QTableWidgetItem(QString::number(row + 1)));
         ui->tableResults->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(obj.Label)));
         ui->tableResults->setItem(row, 2, new QTableWidgetItem(
             QString("(%1, %2, %3, %4)").arg(static_cast<int>(obj.Rect.x))
                                       .arg(static_cast<int>(obj.Rect.y))
                                       .arg(static_cast<int>(obj.Rect.width))
                                       .arg(static_cast<int>(obj.Rect.height))));
-        ui->tableResults->setItem(row, 3, new QTableWidgetItem(QString::number(obj.Area, 'f', 1)));
+        ui->tableResults->setItem(row, 3, new QTableWidgetItem(QString::number(obj.Area, 'f', 1) + " px²"));
         ui->tableResults->setItem(row, 4, new QTableWidgetItem(QString::number(obj.Confidence, 'f', 2)));
         ui->tableResults->setItem(row, 5, new QTableWidgetItem("OK"));
     }
 
-    // 缺陷项
+    // 3. 结构化缺陷项
     for (size_t i = 0; i < result.Defects.size(); ++i)
     {
         const auto& d = result.Defects[i];
@@ -312,7 +351,7 @@ void DetectionPanelWidget::DisplayResult(const DetectionResult& result, const In
                                       .arg(d.BoundingBox.y)
                                       .arg(d.BoundingBox.width)
                                       .arg(d.BoundingBox.height)));
-        ui->tableResults->setItem(row, 3, new QTableWidgetItem(QString::number(d.Area, 'f', 1)));
+        ui->tableResults->setItem(row, 3, new QTableWidgetItem(QString::number(d.Area, 'f', 1) + " px²"));
         ui->tableResults->setItem(row, 4, new QTableWidgetItem(QString::number(d.Confidence, 'f', 2)));
 
         auto* statusItem = new QTableWidgetItem(d.IsNG ? "NG (超标)" : "OK (容限内)");

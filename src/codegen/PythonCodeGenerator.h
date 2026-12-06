@@ -12,5 +12,6 @@ public:
     ~PythonCodeGenerator() override = default;
 
     std::string Generate(const PipelineManager& pipeline, const std::string& inputImagePath = "test.jpg") const override;
+    std::string GenerateFlow(const FlowGraph& flowGraph, const std::string& inputImagePath = "test.jpg") const override;
     std::string GetLanguageName() const override { return "Python (cv2)"; }
 };

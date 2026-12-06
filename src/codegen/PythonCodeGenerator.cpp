@@ -99,3 +99,88 @@ std::string PythonCodeGenerator::Generate(const PipelineManager& pipeline, const
 
     return ss.str();
 }
+
+std::string PythonCodeGenerator::GenerateFlow(const FlowGraph& flowGraph, const std::string& inputImagePath) const
+{
+    std::stringstream ss;
+    ss << "#!/usr/bin/env python3\n"
+       << "# -*- coding: utf-8 -*-\n"
+       << "\"\"\"由 VisionStudio OpenCV 自动生成的 DAG 流程图 Python 代码\"\"\"\n\n"
+       << "import cv2\n"
+       << "import numpy as np\n"
+       << "import sys\n\n"
+       << "def process_flow(image_path: str = \"" << inputImagePath << "\"):\n"
+       << "    src = cv2.imread(image_path)\n"
+       << "    if src is None:\n"
+       << "        return\n\n";
+
+    std::vector<std::string> order;
+    std::string sortErr;
+    if (!flowGraph.TopologicalSort(order, sortErr))
+    {
+        ss << "    # 拓扑排序失败: " << sortErr << "\n";
+        return ss.str();
+    }
+
+    std::map<std::string, std::map<std::string, std::string>> nodeOutVars;
+    std::string lastImgVar = "src";
+    int stepNum = 0;
+
+    for (const auto& nodeId : order)
+    {
+        const FlowGraphNode* gn = flowGraph.FindNode(nodeId);
+        if (!gn || !gn->Node || !gn->Enabled)
+        {
+            continue;
+        }
+        stepNum++;
+        std::map<std::string, std::string> inputVars;
+        for (const auto& edge : flowGraph.GetEdges())
+        {
+            if (edge.TargetNodeId == nodeId)
+            {
+                auto srcIt = nodeOutVars.find(edge.SourceNodeId);
+                if (srcIt != nodeOutVars.end())
+                {
+                    auto pIt = srcIt->second.find(edge.SourcePort);
+                    if (pIt != srcIt->second.end())
+                    {
+                        inputVars[edge.TargetPort] = pIt->second;
+                    }
+                }
+            }
+        }
+        if (inputVars.find("in") == inputVars.end())
+        {
+            inputVars["in"] = "src";
+        }
+
+        std::map<std::string, std::string> outputVars;
+        for (const auto& p : gn->Node->GetOutputPorts())
+        {
+            std::string varName = "n" + std::to_string(stepNum) + "_" + p.Name;
+            outputVars[p.Name] = varName;
+            if (p.Type == PortDataType::Image)
+            {
+                lastImgVar = varName;
+            }
+        }
+        nodeOutVars[nodeId] = outputVars;
+
+        ss << "    # --- Step " << stepNum << ": " << gn->Node->GetDisplayName() << " ---\n";
+        std::string chunk = gn->Node->GeneratePythonCode(inputVars, outputVars);
+        std::istringstream cs(chunk);
+        std::string line;
+        while (std::getline(cs, line))
+        {
+            ss << "    " << line << "\n";
+        }
+        ss << "\n";
+    }
+
+    ss << "    cv2.imshow('VisionStudio Flow Output', " << lastImgVar << ")\n"
+       << "    cv2.waitKey(0)\n\n"
+       << "if __name__ == '__main__':\n"
+       << "    process_flow(sys.argv[1] if len(sys.argv) > 1 else \"" << inputImagePath << "\")\n";
+    return ss.str();
+}

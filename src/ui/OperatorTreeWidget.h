@@ -1,8 +1,9 @@
 #pragma once
 
-#include <QWidget>
+#include <QPoint>
 #include <QTreeWidgetItem>
-#include "../core/OpRegistry.h"
+#include <QWidget>
+#include "../core/FlowNodeRegistry.h"
 
 namespace Ui {
 class OperatorTreeWidget;
@@ -22,6 +23,9 @@ signals:
     void OperatorSelected(const QString& opName);
     void OperatorAddRequested(const QString& opName);
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private slots:
     void OnSearchTextChanged(const QString& text);
     void OnItemDoubleClicked(QTreeWidgetItem* item, int column);
@@ -29,5 +33,6 @@ private slots:
 
 private:
     Ui::OperatorTreeWidget* ui;
-    void BuildCategoryTree(const std::vector<OpMetadata>& ops);
+    QPoint _dragStartPos;
+    void BuildCategoryTree(const std::vector<FlowNodeMeta>& ops);
 };

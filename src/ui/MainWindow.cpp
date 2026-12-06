@@ -7,6 +7,8 @@
 #include "MaskEditorDialog.h"
 #include "detection/BatchTestDialog.h"
 #include "ai/AiSettingsDialog.h"
+#include "../core/FlowNodeAdapter.h"
+#include "../core/FlowNodeRegistry.h"
 #include "../core/OpRegistry.h"
 #include "../bll/ProjectManager.h"
 #include "../utils/Logger.h"
@@ -69,9 +71,13 @@ void MainWindow::showEvent(QShowEvent* event)
         // 1. 确保启动全屏最大化
         setWindowState(windowState() | Qt::WindowMaximized);
 
-        // 2. 初始比例分配 (VS 风格黄金比例布局，默认底部折叠留出最大视觉视口)
-        resizeDocks({ _dockOperators, _dockPipeline }, { 280, 280 }, Qt::Horizontal);
-        resizeDocks({ _dockProperties, _dockHistogram, _dockDetection, _dockAi }, { 340, 340, 340, 340 }, Qt::Horizontal);
+        // 2. 默认三栏比例：最左侧算子库占比最小(195px)，中间算法流程图与右侧图像效果均衡铺满剩余空间
+        resizeDocks({ _dockOperators }, { 195 }, Qt::Horizontal);
+        if (_centerSplitter)
+        {
+            int cw = std::max(800, ui->centralWidget->width());
+            _centerSplitter->setSizes({ cw * 47 / 100, cw * 53 / 100 });
+        }
     }
 }
 
@@ -84,9 +90,30 @@ void MainWindow::InitUiAndDocks()
     setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
 
-    // 2. 中央主图像视口
-    _imageViewer = new ImageViewer(this);
-    ui->centralLayout->addWidget(_imageViewer);
+    // 2. 中央核心工作区：中间为算法流程图，右侧为图像效果显示（正下方按需展开直方图与剖面分析）
+    _centerSplitter = new QSplitter(Qt::Horizontal, this);
+    _centerSplitter->setChildrenCollapsible(false);
+
+    _flowGraphWidget = new FlowGraphWidget(_centerSplitter);
+    _flowGraphWidget->SetFlowGraph(&_flowGraph);
+
+    _rightViewSplitter = new QSplitter(Qt::Vertical, _centerSplitter);
+    _rightViewSplitter->setChildrenCollapsible(false);
+
+    _imageViewer = new ImageViewer(_rightViewSplitter);
+    _histogramWidget = new HistogramWidget(_rightViewSplitter);
+    _histogramWidget->hide(); // 仅在工具栏点击“测线剖面”时于右侧图像正下方显示
+
+    _rightViewSplitter->addWidget(_imageViewer);
+    _rightViewSplitter->addWidget(_histogramWidget);
+    _rightViewSplitter->setStretchFactor(0, 3);
+    _rightViewSplitter->setStretchFactor(1, 1);
+
+    _centerSplitter->addWidget(_flowGraphWidget);
+    _centerSplitter->addWidget(_rightViewSplitter);
+    _centerSplitter->setStretchFactor(0, 1);
+    _centerSplitter->setStretchFactor(1, 1);
+    ui->centralLayout->addWidget(_centerSplitter);
 
     // 辅助配置 Lambda: 保证每个 DockWidget 均可自由脱离、任意边停靠、边缘吸附
     auto configureDock = [](QDockWidget* dock) {
@@ -94,67 +121,49 @@ void MainWindow::InitUiAndDocks()
         dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
     };
 
-    // 3. 左侧 Dock: 算子库
-    _dockOperators = new QDockWidget("算子库 (Operators)", this);
+    // 3. 最左侧 Dock: 紧凑型算子库（默认占比最小）
+    _dockOperators = new QDockWidget("算子库", this);
     _dockOperators->setObjectName("dockOperators");
     configureDock(_dockOperators);
     _operatorTree = new OperatorTreeWidget(_dockOperators);
     _dockOperators->setWidget(_operatorTree);
     addDockWidget(Qt::LeftDockWidgetArea, _dockOperators);
 
-    // 4. 左侧 Dock: 流水线序列
-    _dockPipeline = new QDockWidget("流水线序列 (Pipeline)", this);
-    _dockPipeline->setObjectName("dockPipeline");
-    configureDock(_dockPipeline);
-    _pipelineList = new PipelineListWidget(_dockPipeline);
-    _pipelineList->SetPipelineManager(&_pipelineManager);
-    _dockPipeline->setWidget(_pipelineList);
-    addDockWidget(Qt::LeftDockWidgetArea, _dockPipeline);
-
-    // 5. 右侧 Dock: 属性与原理教学
-    _dockProperties = new QDockWidget("参数调节与原理 (Properties & Principles)", this);
-    _dockProperties->setObjectName("dockProperties");
-    configureDock(_dockProperties);
-    _propertyPanel = new PropertyPanel(_dockProperties);
+    // 4. 浮动节点参数与 ROI 编辑弹窗（取消右侧固定停靠，改为流程图中右键/双击唤出）
+    _nodeParamDialog = new NodePropertyDialog(this);
+    _propertyPanel = _nodeParamDialog->GetPropertyPanel();
     _propertyPanel->SetPipelineManager(&_pipelineManager);
-    _dockProperties->setWidget(_propertyPanel);
-    addDockWidget(Qt::RightDockWidgetArea, _dockProperties);
+    _propertyPanel->SetFlowGraph(&_flowGraph);
 
-    // 6. 右侧 Dock: 直方图与剖面分析
-    _dockHistogram = new QDockWidget("直方图与剖面分析 (Analysis)", this);
-    _dockHistogram->setObjectName("dockHistogram");
-    configureDock(_dockHistogram);
-    _histogramWidget = new HistogramWidget(_dockHistogram);
-    _dockHistogram->setWidget(_histogramWidget);
-    addDockWidget(Qt::RightDockWidgetArea, _dockHistogram);
-
-    // 7. 右侧 Dock: 智能检测任务管理 (新)
+    // 5. 辅助停靠面板（默认全部隐藏以保证主界面三栏干净开阔，可通过工具栏快捷切换）
     _dockDetection = new QDockWidget("智能检测与质检 (Inspection)", this);
     _dockDetection->setObjectName("dockDetection");
     configureDock(_dockDetection);
     _detectionPanel = new DetectionPanelWidget(&_taskManager, _dockDetection);
+    _detectionPanel->SetFlowGraph(&_flowGraph);
     _dockDetection->setWidget(_detectionPanel);
     addDockWidget(Qt::RightDockWidgetArea, _dockDetection);
+    _dockDetection->hide();
 
-    // 8. 右侧 Dock: AI 智能视觉助手 (新)
     _dockAi = new QDockWidget("AI 智能视觉助手 (AI Assistant)", this);
     _dockAi->setObjectName("dockAi");
     configureDock(_dockAi);
     _aiAssistant = new AiAssistantWidget(&_pipelineManager, &_taskManager, _dockAi);
+    _aiAssistant->SetFlowGraph(&_flowGraph);
     _dockAi->setWidget(_aiAssistant);
     addDockWidget(Qt::RightDockWidgetArea, _dockAi);
+    _dockAi->hide();
 
-    // 9. 底部 Dock: 多语言代码生成
     _dockCode = new QDockWidget("多语言代码生成 (Code Generation)", this);
     _dockCode->setObjectName("dockCode");
     configureDock(_dockCode);
     _codePreview = new CodePreviewWidget(_dockCode);
     _codePreview->SetPipelineManager(&_pipelineManager);
+    _codePreview->SetFlowGraph(&_flowGraph);
     _dockCode->setWidget(_codePreview);
     addDockWidget(Qt::BottomDockWidgetArea, _dockCode);
     _dockCode->hide();
 
-    // 10. 底部 Dock: 运行日志控制台
     _dockLog = new QDockWidget("运行日志与控制台 (Log Console)", this);
     _dockLog->setObjectName("dockLog");
     configureDock(_dockLog);
@@ -163,12 +172,7 @@ void MainWindow::InitUiAndDocks()
     addDockWidget(Qt::BottomDockWidgetArea, _dockLog);
     _dockLog->hide();
 
-    // 11. Tab 组合与初始激活
-    tabifyDockWidget(_dockProperties, _dockHistogram);
-    tabifyDockWidget(_dockHistogram, _dockDetection);
     tabifyDockWidget(_dockDetection, _dockAi);
-    _dockProperties->raise();
-
     tabifyDockWidget(_dockCode, _dockLog);
 
     // 12. 设置工具栏与菜单项专属图标
@@ -196,10 +200,40 @@ void MainWindow::InitUiAndDocks()
     connect(actionCreateMask, &QAction::triggered, this, &MainWindow::OnCreateMaskDialog);
     ui->mainToolBar->addAction(actionCreateMask);
 
-    // 智能检测 Dock 快捷唤出 (专属质检瞄准十字图标)
+    // 测线灰度剖面分析（开启时在右侧图像正下方显示直方图与剖面分析面板）
+    auto* actionLineProfile = new QAction(IconUtils::CreateLineProfileIcon(), "测线灰度剖面", this);
+    actionLineProfile->setCheckable(true);
+    actionLineProfile->setChecked(false);
+    actionLineProfile->setToolTip("开启/关闭测线灰度剖面与直方图分析 (L)");
+    actionLineProfile->setStatusTip("在右侧图像中拖动绘制测线，并在图像正下方实时显示直方图与剖面曲线");
+    actionLineProfile->setShortcut(QKeySequence("L"));
+    connect(actionLineProfile, &QAction::toggled, this, [this](bool active) {
+        _imageViewer->SetLineProfileActive(active);
+        if (_histogramWidget)
+        {
+            _histogramWidget->setVisible(active);
+            if (active && _rightViewSplitter)
+            {
+                int totalH = std::max(400, _rightViewSplitter->height());
+                _rightViewSplitter->setSizes({ totalH * 64 / 100, totalH * 36 / 100 });
+            }
+        }
+    });
+    connect(_imageViewer, &ImageViewer::LineProfileModeChanged, this, [this, actionLineProfile](bool active) {
+        actionLineProfile->blockSignals(true);
+        actionLineProfile->setChecked(active);
+        actionLineProfile->blockSignals(false);
+        if (_histogramWidget)
+        {
+            _histogramWidget->setVisible(active);
+        }
+    });
+    ui->mainToolBar->addAction(actionLineProfile);
+
+    // 智能检测 Dock 快捷唤出 (默认隐藏，点击按需展开)
     auto* actionToggleDetection = new QAction(IconUtils::CreateInspectionReticleIcon(QColor(46, 125, 50)), "智能检测与质检面板", this);
     actionToggleDetection->setCheckable(true);
-    actionToggleDetection->setChecked(true);
+    actionToggleDetection->setChecked(false);
     actionToggleDetection->setToolTip("显示/隐藏 智能检测与质检面板 (Alt+D)");
     actionToggleDetection->setStatusTip("打开目标计数与工件表面缺陷检测面板");
     actionToggleDetection->setShortcut(QKeySequence("Alt+D"));
@@ -256,12 +290,10 @@ void MainWindow::InitUiAndDocks()
 
     // 14. 视图菜单补充 Dock 控制
     ui->menuView->addAction(_dockOperators->toggleViewAction());
-    ui->menuView->addAction(_dockPipeline->toggleViewAction());
-    ui->menuView->addAction(_dockProperties->toggleViewAction());
-    ui->menuView->addAction(_dockHistogram->toggleViewAction());
     ui->menuView->addAction(_dockDetection->toggleViewAction());
     ui->menuView->addAction(_dockAi->toggleViewAction());
     ui->menuView->addSeparator();
+    ui->menuView->addAction(actionLineProfile);
     ui->menuView->addAction(actionCreateMask);
     ui->menuView->addAction(actionBatchTest);
     ui->menuView->addAction(actionToggleCode);
@@ -289,7 +321,7 @@ void MainWindow::InitUiAndDocks()
 void MainWindow::OnCreateMaskDialog()
 {
     const cv::Mat& currentMat = _imageViewer->GetCurrentImage();
-    const cv::Mat& sourceMat = _pipelineManager.GetSourceImage();
+    const cv::Mat& sourceMat = _currentSourceImage;
     if (currentMat.empty() && sourceMat.empty())
     {
         QMessageBox::warning(this, "提示", "请先加载或打开图像后再创建掩码！");
@@ -303,11 +335,11 @@ void MainWindow::OnCreateMaskDialog()
         if (op)
         {
             std::string dispName = op->GetDisplayName();
-            int stepIdx = _pipelineManager.AddStep(std::move(op));
-            _pipelineManager.Execute();
-            _pipelineList->SelectStep(stepIdx);
-            _propertyPanel->SetCurrentStep(stepIdx);
-            Logger::Info("MainWindow", "已通过交互式掩码编辑器添加: " + dispName);
+            auto flowNode = std::make_unique<LegacyOpFlowNodeAdapter>(std::move(op));
+            std::string nodeId = _flowGraph.AddNode(std::move(flowNode), QPointF(260.0, 140.0));
+            _flowGraph.Execute(_openedSourceImage);
+            _flowGraphWidget->SelectNode(QString::fromStdString(nodeId));
+            Logger::Info("MainWindow", "已通过交互式掩码编辑器添加流程图节点: " + dispName);
         }
     }
 }
@@ -396,7 +428,7 @@ void MainWindow::OnToggleAiDock()
 
 void MainWindow::OnShowBatchTestDialog()
 {
-    BatchTestDialog dlg(&_taskManager, this);
+    BatchTestDialog dlg(&_taskManager, &_flowGraph, this);
     dlg.exec();
 }
 
@@ -404,8 +436,8 @@ void MainWindow::OnDetectionResultRendered(const cv::Mat& visualization)
 {
     if (!visualization.empty())
     {
-        _imageViewer->SetImage(visualization, _pipelineManager.GetSourceImage());
-        Logger::Info("MainWindow", "主视口已更新为智能检测判定叠加图");
+        _imageViewer->SetImage(visualization, _currentSourceImage);
+        Logger::Info("MainWindow", "主视口已更新为流程驱动质检叠加图");
     }
 }
 
@@ -418,30 +450,94 @@ void MainWindow::SetupConnections()
     connect(ui->actionExportProject, &QAction::triggered, this, &MainWindow::OnExportProject);
     connect(ui->actionRunPipeline, &QAction::triggered, this, &MainWindow::OnRunPipeline);
     connect(ui->actionToggleAllSteps, &QAction::triggered, this, [this]() {
-        _pipelineManager.SetAllStepsEnabled(!_pipelineManager.AreAllStepsEnabled());
+        bool anyEnabled = false;
+        for (const auto& n : _flowGraph.GetNodes())
+        {
+            if (n && n->Enabled)
+            {
+                anyEnabled = true;
+                break;
+            }
+        }
+        for (const auto& n : _flowGraph.GetNodes())
+        {
+            if (n)
+            {
+                _flowGraph.SetNodeEnabled(n->Id, !anyEnabled);
+            }
+        }
+        _flowGraph.Execute(_openedSourceImage);
     });
     connect(ui->actionCreateBranch, &QAction::triggered, this, [this]() {
-        _pipelineManager.CreateBranch();
+        _flowGraphWidget->AddNodeWithAutoConnect("ConditionBranch");
     });
     connect(ui->actionClearPipeline, &QAction::triggered, this, &MainWindow::OnClearPipeline);
     connect(ui->actionAbout, &QAction::triggered, this, &MainWindow::OnAbout);
     connect(ui->actionResetLayout, &QAction::triggered, this, &MainWindow::OnResetLayout);
     connect(ui->actionExit, &QAction::triggered, this, &QWidget::close);
 
-    // 算子添加与算子树点击即时预览
+    // 算子添加联动
     connect(_operatorTree, &OperatorTreeWidget::OperatorAddRequested, this, &MainWindow::OnOperatorAddRequested);
-    connect(_operatorTree, &OperatorTreeWidget::OperatorSelected, _propertyPanel, &PropertyPanel::ShowOperatorPreview);
 
-    // 流水线与分支联动
-    connect(_pipelineList, &PipelineListWidget::StepSelected, this, &MainWindow::OnStepSelected);
-    connect(_pipelineList, &PipelineListWidget::BranchSelected, this, [this](int branchIdx) {
-        const cv::Mat& branchOut = _pipelineManager.GetBranchFinalOutput(branchIdx);
-        if (!branchOut.empty())
+    // DAG 流程图画布：单击切换节点预览，右键/双击打开参数与 ROI 编辑弹窗
+    connect(_flowGraphWidget, &FlowGraphWidget::NodeSelected, this, &MainWindow::OnFlowNodeSelected);
+    connect(_flowGraphWidget, &FlowGraphWidget::NodeEditRequested, this, &MainWindow::OnFlowNodeEditRequested);
+    connect(_flowGraphWidget, &FlowGraphWidget::RunFlowRequested, this, &MainWindow::OnRunPipeline);
+    connect(_nodeParamDialog, &NodePropertyDialog::RunFlowRequested, this, &MainWindow::OnRunPipeline);
+    connect(&_flowGraph, &FlowGraph::ExecutionCompleted, this, &MainWindow::OnPipelineExecutionCompleted);
+
+    // 属性面板与主视口 ROI 交互双向同步
+    connect(_propertyPanel, &PropertyPanel::StartDrawRoiRequested, this, [this](RoiRole role, RoiShapeType shape) {
+        if (!_currentSourceImage.empty())
         {
-            _imageViewer->SetImage(branchOut);
+            _imageViewer->SetImage(_currentSourceImage, _currentSourceImage);
+        }
+        _imageViewer->StartRoiDrawing(role, shape);
+        _lblStatusInfo->setText("✏️ 请在主视口拖动鼠标绘制 ROI（多边形左键加点、右键或双击结束）");
+    });
+    connect(_propertyPanel, &PropertyPanel::FocusRoiInSourceViewRequested, this, [this](const QString& nodeId) {
+        if (!_currentSourceImage.empty())
+        {
+            _imageViewer->SetImage(_currentSourceImage, _currentSourceImage);
+            SyncSelectedNodeRoisToViewer(nodeId);
+            _lblStatusInfo->setText("⌖ 已切至原图编辑模式：可直接在主图拖拽 ROI 位置及手柄");
         }
     });
-    connect(&_pipelineManager, &PipelineManager::ExecutionCompleted, this, &MainWindow::OnPipelineExecutionCompleted);
+    connect(_propertyPanel, &PropertyPanel::NodeRoisChanged, this, &MainWindow::SyncSelectedNodeRoisToViewer);
+    connect(_propertyPanel, &PropertyPanel::NodeTeachTriggered, this, &MainWindow::SyncSelectedNodeRoisToViewer);
+
+    connect(_imageViewer, &ImageViewer::RoiDrawCompleted, this, [this](const RoiRegion& newRoi) {
+        QString nodeId = _flowGraphWidget->GetSelectedNodeId();
+        FlowGraphNode* gn = _flowGraph.FindNode(nodeId.toStdString());
+        if (gn && gn->Node && gn->Node->SupportsRoi())
+        {
+            auto rois = gn->Node->GetRois();
+            RoiRegion added = newRoi;
+            added.Id = "roi_" + std::to_string(rois.size() + 1);
+            added.Name = RoiRoleToDisplayName(added.Role) + "_" + std::to_string(rois.size() + 1);
+            rois.push_back(added);
+            gn->Node->SetRois(rois);
+            _flowGraph.MarkDirtyFrom(gn->Id);
+            _preserveSourceViewAfterRoiEdit = true;
+            _flowGraph.Execute(_openedSourceImage);
+            _propertyPanel->SetCurrentNode(nodeId);
+            SyncSelectedNodeRoisToViewer(nodeId);
+            _lblStatusInfo->setText("已添加 ROI: " + QString::fromStdString(added.Name) + "（可直接拖拽内部移动或拖手柄调大小）");
+        }
+    });
+
+    connect(_imageViewer, &ImageViewer::RoisUpdated, this, [this](const std::vector<RoiRegion>& rois) {
+        QString nodeId = _flowGraphWidget->GetSelectedNodeId();
+        FlowGraphNode* gn = _flowGraph.FindNode(nodeId.toStdString());
+        if (gn && gn->Node && gn->Node->SupportsRoi())
+        {
+            gn->Node->SetRois(rois);
+            _flowGraph.MarkDirtyFrom(gn->Id);
+            _preserveSourceViewAfterRoiEdit = true;
+            _flowGraph.Execute(_openedSourceImage);
+            _propertyPanel->SetCurrentNode(nodeId);
+        }
+    });
 
     // 检测面板与 AI 助手联动
     connect(_detectionPanel, &DetectionPanelWidget::DetectionExecuted, this, &MainWindow::OnDetectionResultRendered);
@@ -452,14 +548,41 @@ void MainWindow::SetupConnections()
         _dockDetection->raise();
     });
     connect(_aiAssistant, &AiAssistantWidget::PipelineStepsApplied, this, [this]() {
-        _dockPipeline->show();
-        _dockPipeline->raise();
-        _pipelineManager.Execute();
+        _flowGraph.Execute(_openedSourceImage, true);
     });
 
     // 视口与直方图/剖面联动
     connect(_imageViewer, &ImageViewer::ImageUpdated, _histogramWidget, &HistogramWidget::UpdateHistogram);
     connect(_imageViewer, &ImageViewer::LineProfileUpdated, _histogramWidget, &HistogramWidget::UpdateLineProfile);
+}
+
+void MainWindow::SyncEffectiveSourceImage(const cv::Mat& img, const QString& labelSuffix)
+{
+    if (img.empty())
+    {
+        return;
+    }
+
+    _currentSourceImage = img.clone();
+    _pipelineManager.SetSourceImage(_currentSourceImage);
+
+    if (_propertyPanel)
+    {
+        _propertyPanel->SetSourceImage(_currentSourceImage);
+    }
+    if (_detectionPanel)
+    {
+        _detectionPanel->SetSourceImage(_currentSourceImage);
+    }
+    if (_aiAssistant)
+    {
+        _aiAssistant->SetCurrentSourceImage(_currentSourceImage);
+    }
+
+    _lblImageDim->setText(QString("图像: %1x%2%3")
+                              .arg(_currentSourceImage.cols)
+                              .arg(_currentSourceImage.rows)
+                              .arg(labelSuffix));
 }
 
 void MainWindow::LoadDefaultTestImage()
@@ -507,19 +630,14 @@ void MainWindow::LoadDefaultTestImage()
     cv::putText(defaultImg, "VisionStudio OpenCV Industrial Test Target", cv::Point(40, 565),
                 cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(255, 255, 255), 2);
 
-    _pipelineManager.SetSourceImage(defaultImg);
-    _imageViewer->SetImage(defaultImg, defaultImg);
-
-    if (_detectionPanel)
+    _openedSourceImage = defaultImg;
+    if (_propertyPanel)
     {
-        _detectionPanel->SetSourceImage(defaultImg);
+        _propertyPanel->SetBaseSourceImage(_openedSourceImage);
     }
-    if (_aiAssistant)
-    {
-        _aiAssistant->SetCurrentSourceImage(defaultImg);
-    }
+    SyncEffectiveSourceImage(defaultImg, " (内置工业测试靶标)");
+    _imageViewer->SetImage(defaultImg, _currentSourceImage);
 
-    _lblImageDim->setText(QString("图像: %1x%2 (内置工业测试靶标)").arg(defaultImg.cols).arg(defaultImg.rows));
     Logger::Info("MainWindow", "已自动加载内置工业测试靶标 (含 12 个排列工件)");
 }
 
@@ -543,27 +661,37 @@ void MainWindow::OnOpenImage()
         return;
     }
 
-    _pipelineManager.SetSourceImage(img);
-    _imageViewer->SetImage(img, img);
-    _lblImageDim->setText(QString("图像: %1x%2").arg(img.cols).arg(img.rows));
+    _openedSourceImage = img;
+    if (_propertyPanel)
+    {
+        _propertyPanel->SetBaseSourceImage(_openedSourceImage);
+    }
 
-    if (_detectionPanel)
+    // 主工具栏重新打开图像时，将流程中图像源节点同步回主视口图像源模式
+    for (const auto& n : _flowGraph.GetNodes())
     {
-        _detectionPanel->SetSourceImage(img);
+        if (n && n->Node && n->Node->GetTypeName() == "ImageSource")
+        {
+            n->Node->SetParameter("useExternalFile", false);
+            _flowGraph.MarkDirtyFrom(n->Id);
+        }
     }
-    if (_aiAssistant)
-    {
-        _aiAssistant->SetCurrentSourceImage(img);
-    }
+
+    SyncEffectiveSourceImage(img);
+    _imageViewer->SetImage(img, _currentSourceImage);
 
     Logger::Info("MainWindow", "成功打开图像: " + filePath.toStdString());
 
-    _pipelineManager.Execute(true);
+    _flowGraph.Execute(_openedSourceImage, true);
 }
 
 void MainWindow::OnSaveImage()
 {
-    const cv::Mat& outputMat = _pipelineManager.GetFinalOutput();
+    cv::Mat outputMat = _flowGraph.GetLastSummary().FinalPreviewImage;
+    if (outputMat.empty())
+    {
+        outputMat = _imageViewer->GetCurrentImage();
+    }
     if (outputMat.empty())
     {
         QMessageBox::warning(this, "提示", "当前无有效图像可保存！");
@@ -604,9 +732,10 @@ void MainWindow::OnImportProject()
     AppSettings::SetLastDirectory(AppSettings::KeyProjectDir, filePath);
 
     QString err;
-    if (ProjectManager::LoadProject(_pipelineManager, &_taskManager, filePath, err))
+    if (ProjectManager::LoadProject(_flowGraph, &_taskManager, filePath, err))
     {
-        QMessageBox::information(this, "导入成功", "工程配置已成功加载 (含流水线与检测任务)！");
+        _flowGraph.Execute(_openedSourceImage, true);
+        QMessageBox::information(this, "导入成功", "工程配置已成功加载到算法流程图与质检方案！");
         Logger::Info("MainWindow", "已导入工程配置: " + filePath.toStdString());
     }
     else
@@ -618,13 +747,13 @@ void MainWindow::OnImportProject()
 
 void MainWindow::OnExportProject()
 {
-    if (_pipelineManager.GetStepCount() == 0 && _taskManager.GetTaskCount() == 0)
+    if (_flowGraph.GetNodeCount() == 0 && _taskManager.GetTaskCount() == 0)
     {
-        QMessageBox::warning(this, "提示", "当前流水线与检测任务均为空，无法导出工程配置！");
+        QMessageBox::warning(this, "提示", "当前流程图与质检方案均为空，无法导出工程配置！");
         return;
     }
 
-    QString defaultPath = AppSettings::GetDefaultFilePath(AppSettings::KeyProjectDir, "pipeline_project.json");
+    QString defaultPath = AppSettings::GetDefaultFilePath(AppSettings::KeyProjectDir, "flow_project.json");
     QString filePath = QFileDialog::getSaveFileName(this, "导出工程配置", defaultPath, "VisionStudio Project (*.json *.vsproj);;All Files (*.*)");
     if (filePath.isEmpty())
     {
@@ -634,9 +763,9 @@ void MainWindow::OnExportProject()
     AppSettings::SetLastDirectory(AppSettings::KeyProjectDir, filePath);
 
     QString err;
-    if (ProjectManager::SaveProject(_pipelineManager, &_taskManager, filePath, err))
+    if (ProjectManager::SaveProject(_flowGraph, &_taskManager, filePath, err))
     {
-        QMessageBox::information(this, "导出成功", "工程配置已保存至:\n" + filePath);
+        QMessageBox::information(this, "导出成功", "V3.0 流程图工程配置已保存至:\n" + filePath);
         Logger::Info("MainWindow", "已导出工程配置: " + filePath.toStdString());
     }
     else
@@ -648,13 +777,19 @@ void MainWindow::OnExportProject()
 
 void MainWindow::OnRunPipeline()
 {
-    Logger::Info("MainWindow", "手动触发执行整条流水线...");
-    _pipelineManager.Execute(true);
+    Logger::Info("MainWindow", "手动触发执行整张 DAG 算法流程图...");
+    _flowGraph.Execute(_openedSourceImage, true);
 }
 
 void MainWindow::OnClearPipeline()
 {
-    _pipelineList->OnClearClicked();
+    if (_flowGraph.GetNodeCount() == 0)
+    {
+        return;
+    }
+    _flowGraph.Clear();
+    _propertyPanel->SetCurrentNode("");
+    _imageViewer->SetRoisOverlay({}, nullptr, false);
 }
 
 void MainWindow::OnAbout()
@@ -666,30 +801,26 @@ void MainWindow::OnAbout()
 void MainWindow::OnResetLayout()
 {
     _dockOperators->show();
-    _dockPipeline->show();
-    _dockProperties->show();
-    _dockHistogram->show();
-    _dockDetection->show();
-    _dockAi->show();
-    _dockCode->show();
-    _dockLog->show();
+    _dockDetection->hide();
+    _dockAi->hide();
+    _dockCode->hide();
+    _dockLog->hide();
 
-    resizeDocks({ _dockOperators, _dockPipeline }, { 280, 280 }, Qt::Horizontal);
-    resizeDocks({ _dockProperties, _dockHistogram, _dockDetection, _dockAi }, { 340, 340, 340, 340 }, Qt::Horizontal);
-    resizeDocks({ _dockCode, _dockLog }, { 220, 220 }, Qt::Vertical);
+    resizeDocks({ _dockOperators }, { 195 }, Qt::Horizontal);
+    if (_centerSplitter)
+    {
+        int cw = std::max(800, ui->centralWidget->width());
+        _centerSplitter->setSizes({ cw * 47 / 100, cw * 53 / 100 });
+    }
 }
 
 void MainWindow::OnOperatorAddRequested(const QString& opName)
 {
-    auto op = OpRegistry::Instance().Create(opName.toStdString());
-    if (op)
+    QString nodeId = _flowGraphWidget->AddNodeWithAutoConnect(opName);
+    if (!nodeId.isEmpty())
     {
-        std::string dispName = op->GetDisplayName();
-        int stepIdx = _pipelineManager.AddStep(std::move(op));
-        _pipelineManager.Execute();
-        _pipelineList->SelectStep(stepIdx);
-        _propertyPanel->SetCurrentStep(stepIdx);
-        Logger::Info("MainWindow", "流水线添加算子: " + dispName);
+        _flowGraph.Execute(_openedSourceImage);
+        Logger::Info("MainWindow", "流程图添加节点: " + opName.toStdString());
     }
 }
 
@@ -708,19 +839,140 @@ void MainWindow::OnStepSelected(int index)
     }
 }
 
+void MainWindow::OnFlowNodeSelected(const QString& nodeId)
+{
+    if (_nodeParamDialog && _nodeParamDialog->isVisible())
+    {
+        _propertyPanel->SetCurrentNode(nodeId);
+        const FlowGraphNode* gn = _flowGraph.FindNode(nodeId.toStdString());
+        if (gn && gn->Node)
+        {
+            QString title = gn->CustomLabel.empty()
+                                ? QString::fromStdString(gn->Node->GetDisplayName())
+                                : QString::fromStdString(gn->CustomLabel);
+            _nodeParamDialog->setWindowTitle("⚙️ 参数与 ROI 编辑 - " + title);
+        }
+    }
+
+    cv::Mat preview = _flowGraph.GetNodePreviewImage(nodeId.toStdString());
+    if (preview.empty())
+    {
+        preview = _flowGraph.GetLastSummary().FinalPreviewImage;
+    }
+    if (!preview.empty())
+    {
+        _imageViewer->SetImage(preview, _currentSourceImage);
+    }
+    SyncSelectedNodeRoisToViewer(nodeId);
+}
+
+void MainWindow::OnFlowNodeEditRequested(const QString& nodeId)
+{
+    if (!_nodeParamDialog || nodeId.isEmpty())
+    {
+        return;
+    }
+    OnFlowNodeSelected(nodeId);
+    const FlowGraphNode* gn = _flowGraph.FindNode(nodeId.toStdString());
+    QString title;
+    if (gn && gn->Node)
+    {
+        title = gn->CustomLabel.empty()
+                    ? QString::fromStdString(gn->Node->GetDisplayName())
+                    : QString::fromStdString(gn->CustomLabel);
+    }
+    _nodeParamDialog->OpenForNode(nodeId, title);
+}
+
+void MainWindow::SyncSelectedNodeRoisToViewer(const QString& nodeId)
+{
+    const FlowGraphNode* gn = _flowGraph.FindNode(nodeId.toStdString());
+    if (!gn || !gn->Node || !gn->Node->SupportsRoi())
+    {
+        _imageViewer->SetRoisOverlay({}, nullptr, false);
+        return;
+    }
+
+    // 查找是否连入了上游定位节点的 FixturePose
+    FixturePose activePose;
+    const FixturePose* posePtr = nullptr;
+    for (const auto& edge : _flowGraph.GetEdges())
+    {
+        if (edge.TargetNodeId == gn->Id && edge.TargetPort == "fixture")
+        {
+            if (const FlowGraphNode* srcGn = _flowGraph.FindNode(edge.SourceNodeId))
+            {
+                auto it = srcGn->LastOutput.Ports.find(edge.SourcePort);
+                if (it != srcGn->LastOutput.Ports.end() && it->second.Type == PortDataType::FixturePose)
+                {
+                    activePose = it->second.GetFixture();
+                    if (activePose.Valid)
+                    {
+                        posePtr = &activePose;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    _imageViewer->SetRoisOverlay(gn->Node->GetRois(), posePtr, true);
+}
+
 void MainWindow::OnPipelineExecutionCompleted(double totalTimeMs)
 {
-    _lblPipelineTime->setText(QString("流水线耗时: %1 ms").arg(QString::number(totalTimeMs, 'f', 1)));
-
-    int currentSelected = _pipelineList->GetCurrentSelectedIndex();
-    if (currentSelected >= 0 && currentSelected < _pipelineManager.GetStepCount())
+    const auto& summary = _flowGraph.GetLastSummary();
+    if (!summary.EffectiveSourceImage.empty())
     {
-        const cv::Mat& stepOut = _pipelineManager.GetStepOutput(currentSelected);
-        _imageViewer->SetImage(stepOut, _pipelineManager.GetSourceImage());
+        SyncEffectiveSourceImage(summary.EffectiveSourceImage);
     }
-    else
+
+    QString verdictTag = "";
+    if (summary.GlobalVerdict == NodeVerdictStatus::Pass)
     {
-        _imageViewer->SetImage(_pipelineManager.GetFinalOutput(), _pipelineManager.GetSourceImage());
+        verdictTag = " | 判定: OK";
+    }
+    else if (summary.GlobalVerdict == NodeVerdictStatus::Fail)
+    {
+        verdictTag = " | 判定: NG";
+    }
+    _lblPipelineTime->setText(QString("流程耗时: %1 ms%2").arg(QString::number(totalTimeMs, 'f', 1), verdictTag));
+
+    QString selId = _flowGraphWidget ? _flowGraphWidget->GetSelectedNodeId() : "";
+    cv::Mat preview = !selId.isEmpty() ? _flowGraph.GetNodePreviewImage(selId.toStdString()) : cv::Mat();
+    if (preview.empty())
+    {
+        preview = summary.FinalPreviewImage;
+    }
+
+    const bool preserveForRoiCrop = _preserveSourceViewAfterRoiEdit &&
+                                    !_currentSourceImage.empty() &&
+                                    !preview.empty() &&
+                                    preview.size() != _currentSourceImage.size();
+    _preserveSourceViewAfterRoiEdit = false;
+
+    if (preserveForRoiCrop)
+    {
+        // 对于裁剪输出类算子，编辑 ROI 后保留原图背景以便用户继续拖拽微调大小与位置
+        _imageViewer->SetImage(_currentSourceImage, _currentSourceImage);
+        _lblStatusInfo->setText("已同步 ROI 并重算流程（保持原图编辑视图；点击节点或运行流程可查看裁剪输出）");
+    }
+    else if (!preview.empty())
+    {
+        _imageViewer->SetImage(preview, _currentSourceImage);
+    }
+
+    if (!selId.isEmpty())
+    {
+        if (_nodeParamDialog && _nodeParamDialog->isVisible())
+        {
+            const FlowGraphNode* gn = _flowGraph.FindNode(selId.toStdString());
+            if (gn && gn->Node && gn->Node->GetTypeName() == "ImageSource")
+            {
+                _propertyPanel->SetCurrentNode(selId);
+            }
+        }
+        SyncSelectedNodeRoisToViewer(selId);
     }
 }
 

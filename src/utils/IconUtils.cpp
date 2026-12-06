@@ -362,3 +362,157 @@ QIcon IconUtils::CreateInspectionReticleIcon(const QColor& color, int size)
 
     return QIcon(pixmap);
 }
+
+namespace
+{
+QIcon CreateMagnifierIcon(const QColor& color, int size, bool isZoomIn)
+{
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    qreal cx = size * 0.42;
+    qreal cy = size * 0.42;
+    qreal r = size * 0.27;
+
+    painter.setPen(QPen(color, size * 0.085, Qt::SolidLine, Qt::RoundCap));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawEllipse(QPointF(cx, cy), r, r);
+
+    // 放大镜手柄
+    painter.setPen(QPen(color, size * 0.11, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(QPointF(cx + r * 0.72, cy + r * 0.72), QPointF(size * 0.86, size * 0.86));
+
+    // 内部 + 或 - 号
+    QPen signPen(isZoomIn ? QColor(129, 212, 250) : QColor(255, 183, 77), size * 0.08, Qt::SolidLine, Qt::RoundCap);
+    painter.setPen(signPen);
+    qreal arm = r * 0.48;
+    painter.drawLine(QPointF(cx - arm, cy), QPointF(cx + arm, cy));
+    if (isZoomIn)
+    {
+        painter.drawLine(QPointF(cx, cy - arm), QPointF(cx, cy + arm));
+    }
+
+    return QIcon(pixmap);
+}
+} // namespace
+
+QIcon IconUtils::CreateZoomInIcon(const QColor& color, int size)
+{
+    return CreateMagnifierIcon(color, size, true);
+}
+
+QIcon IconUtils::CreateZoomOutIcon(const QColor& color, int size)
+{
+    return CreateMagnifierIcon(color, size, false);
+}
+
+QIcon IconUtils::CreateZoomFitIcon(const QColor& color, int size)
+{
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    QPen pen(color, size * 0.085, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    painter.setPen(pen);
+
+    qreal m = size * 0.14;
+    qreal arm = size * 0.22;
+    // 四个外框转角
+    painter.drawLine(QPointF(m, m + arm), QPointF(m, m));
+    painter.drawLine(QPointF(m, m), QPointF(m + arm, m));
+
+    painter.drawLine(QPointF(size - m - arm, m), QPointF(size - m, m));
+    painter.drawLine(QPointF(size - m, m), QPointF(size - m, m + arm));
+
+    painter.drawLine(QPointF(m, size - m - arm), QPointF(m, size - m));
+    painter.drawLine(QPointF(m, size - m), QPointF(m + arm, size - m));
+
+    painter.drawLine(QPointF(size - m - arm, size - m), QPointF(size - m, size - m));
+    painter.drawLine(QPointF(size - m, size - m), QPointF(size - m, size - m - arm));
+
+    // 中央图像框符号
+    painter.setPen(QPen(color.lighter(120), size * 0.06, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawRect(QRectF(size * 0.34, size * 0.34, size * 0.32, size * 0.32));
+
+    return QIcon(pixmap);
+}
+
+QIcon IconUtils::CreateZoomOriginalIcon(const QColor& color, int size)
+{
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    painter.setPen(QPen(color, size * 0.075, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(size * 0.12, size * 0.20, size * 0.76, size * 0.60), size * 0.10, size * 0.10);
+
+    QFont font = painter.font();
+    font.setPixelSize(static_cast<int>(size * 0.34));
+    font.setBold(true);
+    painter.setFont(font);
+    painter.drawText(QRectF(0, 0, size, size), Qt::AlignCenter, "1:1");
+
+    return QIcon(pixmap);
+}
+
+QIcon IconUtils::CreateSyncViewsIcon(const QColor& color, int size)
+{
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    // 左右两个小视图框
+    painter.setPen(QPen(color, size * 0.07, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(size * 0.10, size * 0.24, size * 0.30, size * 0.52), size * 0.06, size * 0.06);
+    painter.drawRoundedRect(QRectF(size * 0.60, size * 0.24, size * 0.30, size * 0.52), size * 0.06, size * 0.06);
+
+    // 中央双向连接线
+    QPen linkPen(QColor(255, 213, 79), size * 0.09, Qt::SolidLine, Qt::RoundCap);
+    painter.setPen(linkPen);
+    painter.drawLine(QPointF(size * 0.34, size * 0.50), QPointF(size * 0.66, size * 0.50));
+
+    return QIcon(pixmap);
+}
+
+QIcon IconUtils::CreateLineProfileIcon(const QColor& color, int size)
+{
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    // 1. 底部剖面折线波形图
+    QPainterPath wavePath;
+    wavePath.moveTo(size * 0.12, size * 0.80);
+    wavePath.lineTo(size * 0.30, size * 0.78);
+    wavePath.lineTo(size * 0.44, size * 0.46);
+    wavePath.lineTo(size * 0.58, size * 0.72);
+    wavePath.lineTo(size * 0.74, size * 0.38);
+    wavePath.lineTo(size * 0.88, size * 0.76);
+    painter.setPen(QPen(QColor(255, 213, 79), size * 0.075, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawPath(wavePath);
+
+    // 2. 顶部斜向测线 + 两端控制点
+    painter.setPen(QPen(color, size * 0.07, Qt::DashLine, Qt::RoundCap));
+    painter.drawLine(QPointF(size * 0.16, size * 0.34), QPointF(size * 0.84, size * 0.16));
+
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QBrush(color));
+    painter.drawEllipse(QPointF(size * 0.16, size * 0.34), size * 0.08, size * 0.08);
+    painter.setBrush(QBrush(QColor(255, 138, 0)));
+    painter.drawEllipse(QPointF(size * 0.84, size * 0.16), size * 0.08, size * 0.08);
+
+    return QIcon(pixmap);
+}

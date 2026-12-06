@@ -18,6 +18,8 @@ struct ValidatedAiPlan
     DetectionTask Task;                         ///< 解析出的检测任务
     bool HasPipeline = false;                   ///< 是否包含流水线步骤配置
     QJsonArray PipelineSteps;                   ///< 流水线步骤
+    bool HasFlowGraph = false;                  ///< 是否包含 DAG 流程图结构
+    QJsonObject FlowGraphJson;                  ///< DAG 流程图 JSON (nodes + edges)
     QString RawJsonString;                      ///< 提取出的原始 JSON 字符串
 };
 

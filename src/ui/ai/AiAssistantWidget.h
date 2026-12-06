@@ -6,6 +6,7 @@
 #include "../../ai/OpenAiCompatibleProvider.h"
 #include "../../ai/AiDetectionPlanner.h"
 #include "../../ai/AiResponseValidator.h"
+#include "../../bll/FlowGraph.h"
 #include "../../bll/PipelineManager.h"
 #include "../../detection/DetectionTaskManager.h"
 
@@ -38,6 +39,11 @@ public:
      */
     void SetCurrentSourceImage(const cv::Mat& img);
 
+    /**
+     * @brief 绑定当前 DAG 算法流程图以便一键编排节点
+     */
+    void SetFlowGraph(FlowGraph* flowGraph) { _flowGraph = flowGraph; }
+
 signals:
     void DetectionTaskApplied();
     void PipelineStepsApplied();
@@ -58,6 +64,7 @@ private slots:
 private:
     Ui::AiAssistantWidget* ui;
     PipelineManager* _pipelineManager = nullptr;
+    FlowGraph* _flowGraph = nullptr;
     DetectionTaskManager* _taskManager = nullptr;
 
     OpenAiCompatibleProvider* _provider = nullptr;

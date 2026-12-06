@@ -1,5 +1,7 @@
 #include "core/OpRegistry.h"
+#include "core/FlowNodeRegistry.h"
 #include "core/PipelineContext.h"
+#include "bll/FlowGraph.h"
 #include "core/operators/ContourOps.h"
 #include "core/operators/FeatureOps.h"
 #include "core/operators/FilterOps.h"
@@ -924,6 +926,231 @@ void TestLiveAiConnectivityAndLatency()
     Require(!modelsList.isEmpty(), "Models should be populated");
     std::cout << "Live AI latency measured: " << latencyMs << " ms (" << modelsList.size() << " models verified)" << std::endl;
 }
+
+void TestFlowGraphDagAndConditionalBranch()
+{
+    FlowNodeRegistry::Instance().RegisterAllBuiltinNodes();
+
+    FlowGraph graph;
+    std::string idSrc = graph.AddNode(FlowNodeRegistry::Instance().Create("ImageSource"), QPointF(0, 0));
+    std::string idLoc = graph.AddNode(FlowNodeRegistry::Instance().Create("TemplateLocate"), QPointF(200, 0));
+    std::string idCond = graph.AddNode(FlowNodeRegistry::Instance().Create("ConditionBranch"), QPointF(400, 0));
+    std::string idTrueBlur = graph.AddNode(FlowNodeRegistry::Instance().Create("GaussianBlur"), QPointF(600, -80));
+    std::string idFalseInv = graph.AddNode(FlowNodeRegistry::Instance().Create("Invert"), QPointF(600, 80));
+
+    std::string err;
+    // 校验端口类型不匹配必须被拒绝
+    Require(graph.AddEdge(idLoc, "fixture", idCond, "in", err).empty(), "type mismatch FixturePose->Image was accepted");
+    // 正常连线
+    Require(!graph.AddEdge(idSrc, "out", idLoc, "in", err).empty(), "failed valid edge ImageSource->TemplateLocate");
+    Require(!graph.AddEdge(idLoc, "found", idCond, "condition", err).empty(), "failed valid edge found->condition");
+    Require(!graph.AddEdge(idSrc, "out", idCond, "in", err).empty(), "failed valid edge src->cond");
+    Require(!graph.AddEdge(idCond, "trueOut", idTrueBlur, "in", err).empty(), "failed trueOut edge");
+    Require(!graph.AddEdge(idCond, "falseOut", idFalseInv, "in", err).empty(), "failed falseOut edge");
+    // 校验成环连线必须被拒绝
+    Require(graph.AddEdge(idTrueBlur, "out", idSrc, "out", err).empty(), "invalid cycle or port was accepted");
+
+    std::vector<std::string> order;
+    Require(graph.TopologicalSort(order, err), "topological sort failed: " + err);
+    Require(order.size() == 5, "unexpected topological node count");
+
+    // 构造一个条件为 false 的图，验证 trueOut 分支自动跳过
+    cv::Mat refImg = cv::Mat::zeros(200, 200, CV_8UC1);
+    cv::rectangle(refImg, cv::Rect(60, 60, 40, 40), cv::Scalar(220), -1);
+    cv::circle(refImg, cv::Point(80, 80), 8, cv::Scalar(40), -1);
+
+    auto* locNode = graph.FindNode(idLoc)->Node.get();
+    locNode->SetParameter("tplX", 60);
+    locNode->SetParameter("tplY", 60);
+    locNode->SetParameter("tplW", 40);
+    locNode->SetParameter("tplH", 40);
+    locNode->SetParameter("minScore", 0.85);
+    Require(locNode->TeachFromImage(refImg, err), "template teach failed: " + err);
+
+    // 传入纯黑图 -> 定位失败 -> cond=false -> trueBlur 必须被跳过，falseInv 必须执行
+    cv::Mat blankImg = cv::Mat::zeros(200, 200, CV_8UC1);
+    Require(graph.Execute(blankImg, true), "flow graph execution failed on blank image");
+    Require(graph.FindNode(idTrueBlur)->LastOutput.Verdict == NodeVerdictStatus::Skipped,
+            "inactive True branch node was not skipped");
+    Require(graph.FindNode(idFalseInv)->LastExecuted,
+            "active False branch node was not executed");
+}
+
+void TestFixtureRoiFollowAndFlowDrivenInspection()
+{
+    FlowNodeRegistry::Instance().RegisterAllBuiltinNodes();
+
+    // 基准示教图：定位标志在 (80, 80)，待检圆点在 (190, 90)，偏移 (+110, +10)
+    cv::Mat refImg = cv::Mat::zeros(320, 360, CV_8UC1);
+    cv::rectangle(refImg, cv::Rect(60, 60, 40, 40), cv::Scalar(230), -1);
+    cv::circle(refImg, cv::Point(80, 80), 10, cv::Scalar(30), -1);
+    cv::circle(refImg, cv::Point(190, 90), 14, cv::Scalar(240), -1);
+
+    FlowGraph graph;
+    std::string idSrc = graph.AddNode(FlowNodeRegistry::Instance().Create("ImageSource"), QPointF(0, 0));
+    std::string idLoc = graph.AddNode(FlowNodeRegistry::Instance().Create("TemplateLocate"), QPointF(200, 0));
+    std::string idBlob = graph.AddNode(FlowNodeRegistry::Instance().Create("BlobInspection"), QPointF(420, 0));
+    std::string idVerdict = graph.AddNode(FlowNodeRegistry::Instance().Create("FinalVerdict"), QPointF(640, 0));
+
+    auto* locNode = graph.FindNode(idLoc)->Node.get();
+    locNode->SetParameter("tplX", 60);
+    locNode->SetParameter("tplY", 60);
+    locNode->SetParameter("tplW", 40);
+    locNode->SetParameter("tplH", 40);
+    locNode->SetParameter("minScore", 0.70);
+    std::string err;
+    Require(locNode->TeachFromImage(refImg, err), "fixture teach failed: " + err);
+
+    RoiRegion inspRoi;
+    inspRoi.Id = "r1";
+    inspRoi.Name = "焊点识别ROI";
+    inspRoi.Role = RoiRole::Inspection;
+    inspRoi.Shape = RoiShapeType::Rectangle;
+    inspRoi.Center = cv::Point2d(190.0, 90.0);
+    inspRoi.Width = 50.0;
+    inspRoi.Height = 50.0;
+    inspRoi.BindToFixture = true;
+
+    auto* blobNode = graph.FindNode(idBlob)->Node.get();
+    blobNode->SetRois({ inspRoi });
+    blobNode->SetParameter("expectedMinCount", 1);
+    blobNode->SetParameter("expectedMaxCount", 1);
+
+    Require(!graph.AddEdge(idSrc, "out", idLoc, "in", err).empty(), err);
+    Require(!graph.AddEdge(idSrc, "out", idBlob, "in", err).empty(), err);
+    Require(!graph.AddEdge(idLoc, "fixture", idBlob, "fixture", err).empty(), err);
+    Require(!graph.AddEdge(idBlob, "out", idVerdict, "in", err).empty(), err);
+    Require(!graph.AddEdge(idBlob, "passed", idVerdict, "judge1", err).empty(), err);
+    Require(!graph.AddEdge(idBlob, "detections", idVerdict, "detections", err).empty(), err);
+
+    // 构造整体向右下方平移 (+45, +55) 的测试图像
+    cv::Mat testImg = cv::Mat::zeros(320, 360, CV_8UC1);
+    cv::rectangle(testImg, cv::Rect(105, 115, 40, 40), cv::Scalar(230), -1);
+    cv::circle(testImg, cv::Point(125, 135), 10, cv::Scalar(30), -1);
+    cv::circle(testImg, cv::Point(235, 145), 14, cv::Scalar(240), -1);
+
+    DetectionResult detResult;
+    InspectionDecision decision;
+    Require(DetectionExecutor::ExecuteFlowGraph(testImg, graph, nullptr, detResult, decision, err),
+            "ExecuteFlowGraph failed: " + err);
+    Require(decision.IsOK(), "Expected shifted workpiece to PASS via fixture ROI tracking");
+    Require(detResult.ObjectCount == 1, "Expected 1 blob inside tracked inspection ROI");
+
+    // 构造缺失目标的 NG 图像
+    cv::Mat ngImg = cv::Mat::zeros(320, 360, CV_8UC1);
+    cv::rectangle(ngImg, cv::Rect(105, 115, 40, 40), cv::Scalar(230), -1);
+    cv::circle(ngImg, cv::Point(125, 135), 10, cv::Scalar(30), -1);
+    Require(DetectionExecutor::ExecuteFlowGraph(ngImg, graph, nullptr, detResult, decision, err),
+            "ExecuteFlowGraph failed on NG image: " + err);
+    Require(!decision.IsOK(), "Expected missing target to FAIL (NG)");
+    Require(detResult.ObjectCount == 0, "Expected 0 blobs on NG image");
+
+    // 验证 V3.0 工程保存与加载以及代码生成
+    QTemporaryDir tempDir;
+    Require(tempDir.isValid(), "temp dir invalid");
+    QString projPath = tempDir.filePath("v3_flow.vsproj");
+    QString qErr;
+    Require(ProjectManager::SaveProject(graph, nullptr, projPath, qErr), "V3 save failed: " + qErr.toStdString());
+
+    FlowGraph loadedGraph;
+    Require(ProjectManager::LoadProject(loadedGraph, nullptr, projPath, qErr), "V3 load failed: " + qErr.toStdString());
+    Require(loadedGraph.GetNodeCount() == 4, "V3 loaded node count mismatch");
+    Require(DetectionExecutor::ExecuteFlowGraph(testImg, loadedGraph, nullptr, detResult, decision, err),
+            "loaded V3 graph execution failed: " + err);
+    Require(decision.IsOK(), "loaded V3 graph should still PASS on shifted image with persisted teach template");
+
+    CppCodeGenerator cppGen;
+    PythonCodeGenerator pyGen;
+    Require(cppGen.GenerateFlow(loadedGraph, "sample.jpg").find("TemplateLocate") != std::string::npos ||
+            cppGen.GenerateFlow(loadedGraph, "sample.jpg").find("cv::Mat") != std::string::npos,
+            "CppCodeGenerator::GenerateFlow output invalid");
+    Require(pyGen.GenerateFlow(loadedGraph, "sample.jpg").find("def process_flow") != std::string::npos,
+            "PythonCodeGenerator::GenerateFlow output invalid");
+}
+
+void TestImageSourceExternalFileOverride()
+{
+    FlowNodeRegistry::Instance().RegisterAllBuiltinNodes();
+
+    QTemporaryDir tempDir;
+    Require(tempDir.isValid(), "failed to create temp dir for image source test");
+    const QString extPath = tempDir.filePath("external_source.png");
+    const cv::Mat extImg(90, 130, CV_8UC3, cv::Scalar(10, 200, 30));
+    std::string ioErr;
+    Require(ImageIoUtils::WriteImage(extPath.toUtf8().constData(), extImg, ioErr),
+            "failed to write external source image: " + ioErr);
+
+    const cv::Mat baseImg(50, 60, CV_8UC3, cv::Scalar(200, 20, 20));
+    FlowGraph graph;
+    std::string idSrc = graph.AddNode(FlowNodeRegistry::Instance().Create("ImageSource"), QPointF(0, 0));
+    std::string idBlur = graph.AddNode(FlowNodeRegistry::Instance().Create("GaussianBlur"), QPointF(220, 0));
+
+    std::string err;
+    Require(!graph.AddEdge(idSrc, "out", idBlur, "in", err).empty(), err);
+
+    // 1. 仅设置 filePath 应自动激活 useExternalFile 并同步 EffectiveSourceImage 与下游尺寸
+    auto* srcNode = graph.FindNode(idSrc)->Node.get();
+    Require(srcNode->SetParameter("filePath", extPath.toStdString()), "failed to set external filePath");
+    Require(srcNode->FindParameter("useExternalFile")->GetBool(), "useExternalFile should auto-enable when filePath is set");
+    graph.MarkDirtyFrom(idSrc);
+    Require(graph.Execute(baseImg, false), "flow execution with external ImageSource failed");
+
+    const auto& summary = graph.GetLastSummary();
+    Require(summary.EffectiveSourceImage.cols == 130 && summary.EffectiveSourceImage.rows == 90,
+            "EffectiveSourceImage did not update to external ImageSource dimensions");
+    Require(summary.FinalPreviewImage.cols == 130 && summary.FinalPreviewImage.rows == 90,
+            "downstream preview image did not follow external ImageSource dimensions");
+    Require(PipelineContext::Instance().GetSourceImage().cols == 130,
+            "PipelineContext source image did not sync to external ImageSource");
+
+    // 2. 取消勾选 useExternalFile 后应恢复使用基础输入图像 baseImg
+    Require(srcNode->SetParameter("useExternalFile", false), "failed to disable useExternalFile");
+    graph.MarkDirtyFrom(idSrc);
+    Require(graph.Execute(baseImg, false), "flow execution after disabling external ImageSource failed");
+    Require(graph.GetLastSummary().EffectiveSourceImage.cols == 60 &&
+            graph.GetLastSummary().EffectiveSourceImage.rows == 50,
+            "EffectiveSourceImage did not revert to base source image");
+}
+
+void TestRoiInverseTransformAndOverlay()
+{
+    FixturePose pose;
+    pose.Valid = true;
+    pose.HasReference = true;
+    pose.RefCenter = cv::Point2d(200.0, 200.0);
+    pose.RefAngleDeg = 0.0;
+    pose.RefScale = 1.0;
+    pose.Center = cv::Point2d(260.0, 175.0);
+    pose.AngleDeg = 28.5;
+    pose.Scale = 1.2;
+
+    RoiRegion refRoi;
+    refRoi.Id = "roi_1";
+    refRoi.Name = "识别 ROI_1";
+    refRoi.Role = RoiRole::Inspection;
+    refRoi.Shape = RoiShapeType::Rectangle;
+    refRoi.BindToFixture = true;
+    refRoi.Center = cv::Point2d(310.0, 240.0);
+    refRoi.Width = 100.0;
+    refRoi.Height = 60.0;
+
+    const RoiRegion dispRoi = FixtureTransformUtils::TransformRoi(refRoi, pose);
+    Require(dispRoi.Shape == RoiShapeType::RotatedRect, "rotated fixture should upgrade Rectangle for display");
+
+    const RoiRegion recovered = FixtureTransformUtils::InverseTransformRoi(dispRoi, pose, refRoi.Shape);
+    Require(recovered.Shape == RoiShapeType::Rectangle, "InverseTransformRoi should restore original Rectangle shape");
+    Require(std::abs(recovered.Center.x - refRoi.Center.x) < 1e-4 &&
+            std::abs(recovered.Center.y - refRoi.Center.y) < 1e-4,
+            "InverseTransformRoi center mismatch");
+    Require(std::abs(recovered.Width - refRoi.Width) < 1e-4 &&
+            std::abs(recovered.Height - refRoi.Height) < 1e-4,
+            "InverseTransformRoi size mismatch");
+
+    cv::Mat canvas(400, 500, CV_8UC3, cv::Scalar(30, 30, 30));
+    FixtureTransformUtils::DrawRoiOverlay(canvas, refRoi, &pose);
+    Require(!canvas.empty() && canvas.cols == 500 && canvas.rows == 400,
+            "DrawRoiOverlay failed on UTF-8 Chinese ROI name");
+}
 }
 
 int main(int argc, char* argv[])
@@ -954,6 +1181,10 @@ int main(int argc, char* argv[])
         TestAiProviderProfilesManager();
         TestAiThinkingProcessExtraction();
         TestLiveAiConnectivityAndLatency();
+        TestFlowGraphDagAndConditionalBranch();
+        TestFixtureRoiFollowAndFlowDrivenInspection();
+        TestImageSourceExternalFileOverride();
+        TestRoiInverseTransformAndOverlay();
         std::cout << "All VisionStudio core tests passed." << std::endl;
         return 0;
     }

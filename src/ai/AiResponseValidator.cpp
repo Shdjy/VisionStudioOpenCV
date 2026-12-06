@@ -1,4 +1,5 @@
 #include "AiResponseValidator.h"
+#include "../core/FlowNodeRegistry.h"
 #include "../core/OpRegistry.h"
 #include "../utils/Logger.h"
 #include <QJsonDocument>
@@ -250,18 +251,18 @@ ValidatedAiPlan AiResponseValidator::ValidateAndParse(const QString& rawResponse
                     continue;
                 }
 
-                // 算子自省与大小写容错
-                bool isRegistered = OpRegistry::Instance().Has(opName);
+                // 算子/流程图节点白名单校验与大小写容错
+                bool isRegistered = FlowNodeRegistry::Instance().Has(opName);
                 if (!isRegistered)
                 {
-                    auto allOps = OpRegistry::Instance().GetAllOperators();
-                    for (const auto& m : allOps)
+                    auto allNodes = FlowNodeRegistry::Instance().GetAllNodes();
+                    for (const auto& m : allNodes)
                     {
-                        if (QString::fromStdString(m.Name).compare(rawOpName, Qt::CaseInsensitive) == 0)
+                        if (QString::fromStdString(m.TypeName).compare(rawOpName, Qt::CaseInsensitive) == 0)
                         {
-                            opName = m.Name;
+                            opName = m.TypeName;
                             isRegistered = true;
-                            stepObj["name"] = QString::fromStdString(m.Name);
+                            stepObj["name"] = QString::fromStdString(m.TypeName);
                             break;
                         }
                     }
@@ -289,6 +290,44 @@ ValidatedAiPlan AiResponseValidator::ValidateAndParse(const QString& rawResponse
                              std::to_string(validSteps.size()) + " 个合法算子");
             }
         }
+
+        // 4.3 DAG 流程图结构提取 (flowGraph: nodes + edges)
+        QJsonObject fgObj;
+        if (root.contains("flowGraph") && root["flowGraph"].isObject())
+        {
+            fgObj = root["flowGraph"].toObject();
+        }
+        else if (root.contains("nodes") && root["nodes"].isArray())
+        {
+            fgObj = root;
+        }
+        if (!fgObj.isEmpty() && fgObj.contains("nodes") && fgObj["nodes"].isArray())
+        {
+            QJsonArray rawNodes = fgObj["nodes"].toArray();
+            QJsonArray validNodes;
+            for (const auto& nv : rawNodes)
+            {
+                QJsonObject nObj = nv.toObject();
+                std::string tName = nObj["typeName"].toString().toStdString();
+                if (tName.empty())
+                {
+                    tName = nObj["name"].toString().toStdString();
+                    nObj["typeName"] = QString::fromStdString(tName);
+                }
+                if (FlowNodeRegistry::Instance().Has(tName))
+                {
+                    validNodes.append(nObj);
+                }
+            }
+            if (!validNodes.isEmpty())
+            {
+                fgObj["nodes"] = validNodes;
+                plan.FlowGraphJson = fgObj;
+                plan.HasFlowGraph = true;
+                Logger::Info("AiResponseValidator", "成功提取 DAG 流程图配置，共 " +
+                             std::to_string(validNodes.size()) + " 个合法节点");
+            }
+        }
     }
 
     // ========================================================
@@ -296,7 +335,7 @@ ValidatedAiPlan AiResponseValidator::ValidateAndParse(const QString& rawResponse
     //    当模型仅以自然语言陈述推荐算子而漏掉 ```json 代码块时，
     //    自动扫描正文中提到的核心 OpenCV 算子，组装为流水线方案！
     // ========================================================
-    if (!plan.HasPipeline && !plan.HasDetectionTask)
+    if (!plan.HasPipeline && !plan.HasFlowGraph && !plan.HasDetectionTask)
     {
         auto allRegisteredOps = OpRegistry::Instance().GetAllOperators();
         struct OpOccurrence {

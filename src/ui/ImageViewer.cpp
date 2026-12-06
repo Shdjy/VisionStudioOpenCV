@@ -1,9 +1,14 @@
 #include "ImageViewer.h"
 #include "ui_ImageViewer.h"
+#include "../utils/IconUtils.h"
+#include "../utils/Logger.h"
+#include <QGraphicsRectItem>
 #include <QWheelEvent>
 #include <QMouseEvent>
 #include <QScrollBar>
 #include <QTimer>
+#include <algorithm>
+#include <cmath>
 
 ImageViewer::ImageViewer(QWidget* parent)
     : QWidget(parent)
@@ -60,6 +65,11 @@ ImageViewer::ImageViewer(QWidget* parent)
     _profileTextItem->setVisible(false);
     _scene->addItem(_profileTextItem);
 
+    _roiDraftItem = new QGraphicsPathItem();
+    _roiDraftItem->setZValue(110);
+    _roiDraftItem->setVisible(false);
+    _scene->addItem(_roiDraftItem);
+
     // 视口抗锯齿与事件追踪
     ui->graphicsView->setRenderHint(QPainter::Antialiasing, true);
     ui->graphicsView->setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -83,11 +93,23 @@ ImageViewer::ImageViewer(QWidget* parent)
     _isSyncViews = true;
     ui->btnSyncViews->setChecked(true);
 
+    // 为顶部工具栏配置高对比度直观矢量图标（仅显示图标，悬停显示功能文字）
+    const QSize toolIconSz(20, 20);
+    ui->btnZoomIn->setIcon(IconUtils::CreateZoomInIcon());
+    ui->btnZoomIn->setIconSize(toolIconSz);
+    ui->btnZoomOut->setIcon(IconUtils::CreateZoomOutIcon());
+    ui->btnZoomOut->setIconSize(toolIconSz);
+    ui->btnZoomFit->setIcon(IconUtils::CreateZoomFitIcon());
+    ui->btnZoomFit->setIconSize(toolIconSz);
+    ui->btnZoomOriginal->setIcon(IconUtils::CreateZoomOriginalIcon());
+    ui->btnZoomOriginal->setIconSize(toolIconSz);
+    ui->btnSyncViews->setIcon(IconUtils::CreateSyncViewsIcon());
+    ui->btnSyncViews->setIconSize(toolIconSz);
+
     connect(ui->btnZoomIn, &QToolButton::clicked, this, &ImageViewer::ZoomIn);
     connect(ui->btnZoomOut, &QToolButton::clicked, this, &ImageViewer::ZoomOut);
     connect(ui->btnZoomFit, &QToolButton::clicked, this, &ImageViewer::ZoomFit);
     connect(ui->btnZoomOriginal, &QToolButton::clicked, this, &ImageViewer::ZoomOriginal);
-    connect(ui->btnLineProfile, &QToolButton::toggled, this, &ImageViewer::SetLineProfileActive);
 
     connect(ui->comboCompareMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ImageViewer::OnCompareModeChanged);
     connect(ui->sliderSplitPos, &QSlider::valueChanged, this, &ImageViewer::OnSplitSliderChanged);
@@ -317,6 +339,10 @@ void ImageViewer::ZoomInView(QGraphicsView* view, double& scale)
     scale *= 1.25;
     view->scale(1.25, 1.25);
     UpdateZoomLabel();
+    if (view == ui->graphicsView && !_roiOverlayList.empty())
+    {
+        RenderRoisOverlay();
+    }
 }
 
 void ImageViewer::ZoomOutView(QGraphicsView* view, double& scale)
@@ -325,6 +351,10 @@ void ImageViewer::ZoomOutView(QGraphicsView* view, double& scale)
     scale *= 0.8;
     view->scale(0.8, 0.8);
     UpdateZoomLabel();
+    if (view == ui->graphicsView && !_roiOverlayList.empty())
+    {
+        RenderRoisOverlay();
+    }
 }
 
 void ImageViewer::ZoomFitView(QGraphicsView* view, QGraphicsPixmapItem* item, double& scale)
@@ -334,6 +364,10 @@ void ImageViewer::ZoomFitView(QGraphicsView* view, QGraphicsPixmapItem* item, do
     view->fitInView(item, Qt::KeepAspectRatio);
     scale = view->transform().m11();
     UpdateZoomLabel();
+    if (view == ui->graphicsView && !_roiOverlayList.empty())
+    {
+        RenderRoisOverlay();
+    }
 }
 
 void ImageViewer::ZoomOriginalView(QGraphicsView* view, double& scale)
@@ -342,6 +376,10 @@ void ImageViewer::ZoomOriginalView(QGraphicsView* view, double& scale)
     view->resetTransform();
     scale = 1.0;
     UpdateZoomLabel();
+    if (view == ui->graphicsView && !_roiOverlayList.empty())
+    {
+        RenderRoisOverlay();
+    }
 }
 
 void ImageViewer::SyncViewportState(QGraphicsView* sourceView, QGraphicsView* targetView)
@@ -486,10 +524,73 @@ bool ImageViewer::eventFilter(QObject* watched, QEvent* event)
         else if (event->type() == QEvent::MouseButtonPress)
         {
             auto* mouseEvent = static_cast<QMouseEvent*>(event);
+            QPointF scenePos = targetView->mapToScene(mouseEvent->pos());
+
+            if (targetView == ui->graphicsView && _isRoiDrawMode)
+            {
+                if (_drawShape == RoiShapeType::Polygon)
+                {
+                    if (mouseEvent->button() == Qt::LeftButton)
+                    {
+                        _polygonDraftPts.emplace_back(scenePos.x(), scenePos.y());
+                        _roiCurrentPt = scenePos;
+                        UpdateRoiDraftVisual();
+                        return true;
+                    }
+                    else if (mouseEvent->button() == Qt::RightButton)
+                    {
+                        if (_polygonDraftPts.size() >= 3)
+                        {
+                            RoiRegion created = BuildDrawnRoi();
+                            StopRoiDrawing();
+                            emit RoiDrawCompleted(created);
+                        }
+                        else
+                        {
+                            StopRoiDrawing();
+                        }
+                        return true;
+                    }
+                }
+                else if (mouseEvent->button() == Qt::LeftButton)
+                {
+                    _isDraggingNewRoi = true;
+                    _roiStartPt = scenePos;
+                    _roiCurrentPt = scenePos;
+                    UpdateRoiDraftVisual();
+                    return true;
+                }
+                else if (mouseEvent->button() == Qt::RightButton)
+                {
+                    StopRoiDrawing();
+                    return true;
+                }
+            }
+
+            if (targetView == ui->graphicsView && !_isLineProfileMode && _roiEditable &&
+                !_roiOverlayList.empty() && mouseEvent->button() == Qt::LeftButton)
+            {
+                int hitIdx = -1;
+                RoiDragMode hitMode = RoiDragMode::None;
+                int hitVertex = -1;
+                if (HitTestRoiInteraction(scenePos, hitIdx, hitMode, hitVertex))
+                {
+                    _roiDragIndex = hitIdx;
+                    _roiDragMode = hitMode;
+                    _roiDragVertexIndex = hitVertex;
+                    _roiDragStartPt = scenePos;
+                    _roiDragOriginalShape = _roiOverlayList[hitIdx].Shape;
+                    _roiDragStartDisp = GetDisplayRoi(hitIdx);
+
+                    ui->graphicsView->setDragMode(QGraphicsView::NoDrag);
+                    ui->graphicsView->viewport()->setCursor(GetCursorForRoiDragMode(_roiDragStartDisp, hitMode));
+                    RenderRoisOverlay();
+                    return true;
+                }
+            }
+
             if (targetView == ui->graphicsView && _isLineProfileMode && mouseEvent->button() == Qt::LeftButton)
             {
-                QPointF scenePos = targetView->mapToScene(mouseEvent->pos());
-                
                 if (_hasValidProfileLine)
                 {
                     double distStart = QLineF(scenePos, _profileStartPt).length();
@@ -515,10 +616,46 @@ bool ImageViewer::eventFilter(QObject* watched, QEvent* event)
                 return true;
             }
         }
+        else if (event->type() == QEvent::MouseButtonDblClick)
+        {
+            if (targetView == ui->graphicsView && _isRoiDrawMode && _drawShape == RoiShapeType::Polygon)
+            {
+                if (_polygonDraftPts.size() >= 3)
+                {
+                    RoiRegion created = BuildDrawnRoi();
+                    StopRoiDrawing();
+                    emit RoiDrawCompleted(created);
+                }
+                return true;
+            }
+        }
         else if (event->type() == QEvent::MouseMove)
         {
             auto* mouseEvent = static_cast<QMouseEvent*>(event);
             QPointF scenePos = targetView->mapToScene(mouseEvent->pos());
+
+            if (targetView == ui->graphicsView && _isRoiDrawMode)
+            {
+                if (_isDraggingNewRoi || (_drawShape == RoiShapeType::Polygon && !_polygonDraftPts.empty()))
+                {
+                    _roiCurrentPt = scenePos;
+                    UpdateRoiDraftVisual();
+                    return true;
+                }
+            }
+
+            if (targetView == ui->graphicsView && _roiDragIndex >= 0 &&
+                _roiDragIndex < static_cast<int>(_roiOverlayList.size()))
+            {
+                ApplyRoiDragAtScenePos(scenePos);
+                return true;
+            }
+
+            if (targetView == ui->graphicsView && !_isRoiDrawMode && !_isLineProfileMode &&
+                _roiEditable && !_roiOverlayList.empty())
+            {
+                UpdateRoiHoverState(scenePos);
+            }
 
             if (targetView == ui->graphicsView && _isLineProfileMode)
             {
@@ -543,6 +680,42 @@ bool ImageViewer::eventFilter(QObject* watched, QEvent* event)
         else if (event->type() == QEvent::MouseButtonRelease)
         {
             auto* mouseEvent = static_cast<QMouseEvent*>(event);
+            if (targetView == ui->graphicsView && _isRoiDrawMode && _isDraggingNewRoi &&
+                mouseEvent->button() == Qt::LeftButton && _drawShape != RoiShapeType::Polygon)
+            {
+                _roiCurrentPt = targetView->mapToScene(mouseEvent->pos());
+                _isDraggingNewRoi = false;
+                RoiRegion created = BuildDrawnRoi();
+                StopRoiDrawing();
+                if (created.Width >= 6.0 || created.OuterRadius >= 5.0)
+                {
+                    emit RoiDrawCompleted(created);
+                }
+                return true;
+            }
+
+            if (targetView == ui->graphicsView && _roiDragIndex >= 0 && mouseEvent->button() == Qt::LeftButton)
+            {
+                const int editedIdx = _roiDragIndex;
+                _roiDragIndex = -1;
+                _roiDragMode = RoiDragMode::None;
+                _roiDragVertexIndex = -1;
+                ui->graphicsView->setDragMode(_isLineProfileMode ? QGraphicsView::NoDrag : QGraphicsView::ScrollHandDrag);
+                UpdateRoiHoverState(targetView->mapToScene(mouseEvent->pos()));
+                RenderRoisOverlay();
+                if (editedIdx >= 0 && editedIdx < static_cast<int>(_roiOverlayList.size()))
+                {
+                    const RoiRegion& r = _roiOverlayList[editedIdx];
+                    Logger::Info(
+                        "ImageViewer",
+                        "手动调整 ROI [" + r.Name + "] -> 中心(" +
+                            std::to_string(static_cast<int>(std::round(r.Center.x))) + "," +
+                            std::to_string(static_cast<int>(std::round(r.Center.y))) + ")");
+                }
+                emit RoisUpdated(_roiOverlayList);
+                return true;
+            }
+
             if (targetView == ui->graphicsView && _isLineProfileMode && mouseEvent->button() == Qt::LeftButton)
             {
                 if (_isDrawingLine || _dragHandle != 0)
@@ -563,7 +736,7 @@ bool ImageViewer::eventFilter(QObject* watched, QEvent* event)
 void ImageViewer::SetLineProfileActive(bool active)
 {
     _isLineProfileMode = active;
-    ui->btnLineProfile->setChecked(active);
+    emit LineProfileModeChanged(active);
 
     if (active)
     {
@@ -759,3 +932,910 @@ void ImageViewer::HandleMouseMove(QGraphicsView* view, const QPointF& scenePos)
         }
     }
 }
+
+namespace
+{
+constexpr double kRoiPi = 3.14159265358979323846;
+
+double DegToRadRoi(double deg)
+{
+    return deg * kRoiPi / 180.0;
+}
+
+double NormalizeAngleDegRoi(double deg)
+{
+    double a = std::fmod(deg, 360.0);
+    if (a > 180.0)
+    {
+        a -= 360.0;
+    }
+    else if (a <= -180.0)
+    {
+        a += 360.0;
+    }
+    return a;
+}
+
+QPointF LocalToSceneOffset(double lx, double ly, double angleDeg)
+{
+    if (std::abs(angleDeg) < 1e-6)
+    {
+        return QPointF(lx, ly);
+    }
+    const double rad = DegToRadRoi(angleDeg);
+    const double c = std::cos(rad);
+    const double s = std::sin(rad);
+    return QPointF(lx * c - ly * s, lx * s + ly * c);
+}
+
+double PointToSegmentDistance(const QPointF& p, const QPointF& a, const QPointF& b)
+{
+    const double dx = b.x() - a.x();
+    const double dy = b.y() - a.y();
+    const double lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-9)
+    {
+        return QLineF(p, a).length();
+    }
+    const double t = std::clamp(((p.x() - a.x()) * dx + (p.y() - a.y()) * dy) / lenSq, 0.0, 1.0);
+    const QPointF proj(a.x() + t * dx, a.y() + t * dy);
+    return QLineF(p, proj).length();
+}
+
+QColor GetRoiRoleQColor(RoiRole role)
+{
+    switch (role)
+    {
+        case RoiRole::Locating:
+            return QColor(0, 190, 255);
+        case RoiRole::Inspection:
+            return QColor(0, 220, 90);
+        case RoiRole::ExcludeMask:
+            return QColor(240, 70, 60);
+        case RoiRole::Measurement:
+            return QColor(255, 215, 0);
+        default:
+            return QColor(200, 200, 200);
+    }
+}
+} // namespace
+
+void ImageViewer::ClearRoiGraphicsItems()
+{
+    for (QGraphicsItem* item : _roiGraphicsItems)
+    {
+        if (item)
+        {
+            _scene->removeItem(item);
+            delete item;
+        }
+    }
+    _roiGraphicsItems.clear();
+}
+
+void ImageViewer::SetRoisOverlay(
+    const std::vector<RoiRegion>& rois,
+    const FixturePose* fixture,
+    bool editable)
+{
+    _roiOverlayList = rois;
+    _roiEditable = editable;
+    _roiDragIndex = -1;
+    _roiDragMode = RoiDragMode::None;
+    _roiDragVertexIndex = -1;
+    _roiHoverIndex = -1;
+    _roiHoverMode = RoiDragMode::None;
+    _roiHoverVertexIndex = -1;
+
+    if (fixture != nullptr)
+    {
+        _activeFixture = *fixture;
+        _hasActiveFixture = true;
+    }
+    else
+    {
+        _hasActiveFixture = false;
+    }
+    RenderRoisOverlay();
+}
+
+void ImageViewer::StartRoiDrawing(RoiRole role, RoiShapeType shape)
+{
+    if (_isLineProfileMode)
+    {
+        SetLineProfileActive(false);
+    }
+    _isRoiDrawMode = true;
+    _drawRole = role;
+    _drawShape = shape;
+    _isDraggingNewRoi = false;
+    _polygonDraftPts.clear();
+    ui->graphicsView->setDragMode(QGraphicsView::NoDrag);
+    ui->graphicsView->viewport()->setCursor(Qt::CrossCursor);
+}
+
+void ImageViewer::StopRoiDrawing()
+{
+    _isRoiDrawMode = false;
+    _isDraggingNewRoi = false;
+    _polygonDraftPts.clear();
+    if (_roiDraftItem)
+    {
+        _roiDraftItem->setVisible(false);
+    }
+    if (!_isLineProfileMode)
+    {
+        ui->graphicsView->setDragMode(QGraphicsView::ScrollHandDrag);
+        ui->graphicsView->viewport()->setCursor(Qt::ArrowCursor);
+    }
+}
+
+RoiRegion ImageViewer::GetDisplayRoi(int index) const
+{
+    const RoiRegion& raw = _roiOverlayList[static_cast<size_t>(index)];
+    if (_hasActiveFixture && _activeFixture.Valid)
+    {
+        return FixtureTransformUtils::TransformRoi(raw, _activeFixture);
+    }
+    return raw;
+}
+
+QPainterPath ImageViewer::BuildRoiPainterPath(const RoiRegion& roi) const
+{
+    QPainterPath path;
+    if (roi.Shape == RoiShapeType::Rectangle)
+    {
+        path.addRect(roi.Center.x - roi.Width * 0.5, roi.Center.y - roi.Height * 0.5, roi.Width, roi.Height);
+    }
+    else if (roi.Shape == RoiShapeType::RotatedRect)
+    {
+        cv::RotatedRect rr(
+            cv::Point2f(static_cast<float>(roi.Center.x), static_cast<float>(roi.Center.y)),
+            cv::Size2f(static_cast<float>(roi.Width), static_cast<float>(roi.Height)),
+            static_cast<float>(roi.AngleDeg));
+        cv::Point2f pts[4];
+        rr.points(pts);
+        QPolygonF poly;
+        for (int k = 0; k < 4; ++k)
+        {
+            poly << QPointF(pts[k].x, pts[k].y);
+        }
+        path.addPolygon(poly);
+        path.closeSubpath();
+    }
+    else if (roi.Shape == RoiShapeType::Circle)
+    {
+        path.addEllipse(QPointF(roi.Center.x, roi.Center.y), roi.OuterRadius, roi.OuterRadius);
+    }
+    else if (roi.Shape == RoiShapeType::Ring)
+    {
+        path.addEllipse(QPointF(roi.Center.x, roi.Center.y), roi.OuterRadius, roi.OuterRadius);
+        if (roi.InnerRadius > 1.0)
+        {
+            path.addEllipse(QPointF(roi.Center.x, roi.Center.y), roi.InnerRadius, roi.InnerRadius);
+        }
+    }
+    else if (roi.Shape == RoiShapeType::Polygon && !roi.PolygonPoints.empty())
+    {
+        QPolygonF poly;
+        for (const auto& pt : roi.PolygonPoints)
+        {
+            poly << QPointF(pt.x, pt.y);
+        }
+        path.addPolygon(poly);
+        path.closeSubpath();
+    }
+    return path;
+}
+
+std::vector<ImageViewer::RoiHandleInfo> ImageViewer::ComputeRoiHandles(const RoiRegion& dispRoi) const
+{
+    std::vector<RoiHandleInfo> handles;
+    const double viewScale = std::max(0.05, ui->graphicsView->transform().m11());
+
+    if (dispRoi.Shape == RoiShapeType::Rectangle || dispRoi.Shape == RoiShapeType::RotatedRect)
+    {
+        const double hw = dispRoi.Width * 0.5;
+        const double hh = dispRoi.Height * 0.5;
+        const double ang = (dispRoi.Shape == RoiShapeType::RotatedRect) ? dispRoi.AngleDeg : 0.0;
+        const QPointF c(dispRoi.Center.x, dispRoi.Center.y);
+
+        const struct
+        {
+            RoiDragMode Mode;
+            double Lx;
+            double Ly;
+        } specs[] = {
+            { RoiDragMode::ResizeNW, -hw, -hh },
+            { RoiDragMode::ResizeN, 0.0, -hh },
+            { RoiDragMode::ResizeNE, hw, -hh },
+            { RoiDragMode::ResizeE, hw, 0.0 },
+            { RoiDragMode::ResizeSE, hw, hh },
+            { RoiDragMode::ResizeS, 0.0, hh },
+            { RoiDragMode::ResizeSW, -hw, hh },
+            { RoiDragMode::ResizeW, -hw, 0.0 }
+        };
+
+        for (const auto& sp : specs)
+        {
+            handles.push_back({ sp.Mode, c + LocalToSceneOffset(sp.Lx, sp.Ly, ang), -1 });
+        }
+
+        if (dispRoi.Shape == RoiShapeType::RotatedRect)
+        {
+            const double armOffset = hh + 24.0 / viewScale;
+            handles.push_back({ RoiDragMode::RotateHandle, c + LocalToSceneOffset(0.0, -armOffset, ang), -1 });
+        }
+    }
+    else if (dispRoi.Shape == RoiShapeType::Circle || dispRoi.Shape == RoiShapeType::Ring)
+    {
+        const QPointF c(dispRoi.Center.x, dispRoi.Center.y);
+        const double rOut = dispRoi.OuterRadius;
+        handles.push_back({ RoiDragMode::CircleRadius, QPointF(c.x() + rOut, c.y()), -1 });
+        handles.push_back({ RoiDragMode::CircleRadius, QPointF(c.x(), c.y() + rOut), -1 });
+        handles.push_back({ RoiDragMode::CircleRadius, QPointF(c.x() - rOut, c.y()), -1 });
+        handles.push_back({ RoiDragMode::CircleRadius, QPointF(c.x(), c.y() - rOut), -1 });
+
+        if (dispRoi.Shape == RoiShapeType::Ring)
+        {
+            const double rIn = dispRoi.InnerRadius;
+            const double diag = rIn * 0.70710678;
+            handles.push_back({ RoiDragMode::RingInnerRadius, QPointF(c.x() + diag, c.y() + diag), -1 });
+            handles.push_back({ RoiDragMode::RingInnerRadius, QPointF(c.x() - diag, c.y() - diag), -1 });
+        }
+    }
+    else if (dispRoi.Shape == RoiShapeType::Polygon)
+    {
+        for (size_t v = 0; v < dispRoi.PolygonPoints.size(); ++v)
+        {
+            handles.push_back({
+                RoiDragMode::PolygonVertex,
+                QPointF(dispRoi.PolygonPoints[v].x, dispRoi.PolygonPoints[v].y),
+                static_cast<int>(v)
+            });
+        }
+    }
+
+    return handles;
+}
+
+bool ImageViewer::HitTestRoiInteraction(
+    const QPointF& scenePos,
+    int& outIndex,
+    RoiDragMode& outMode,
+    int& outVertexIdx) const
+{
+    const double viewScale = std::max(0.05, ui->graphicsView->transform().m11());
+    const double handleTol = 11.0 / viewScale;
+    const double edgeTol = 7.0 / viewScale;
+
+    // 第一轮优先匹配各 ROI 的尺寸/旋转/顶点控制手柄
+    double bestHandleDist = handleTol;
+    bool foundHandle = false;
+    for (int i = static_cast<int>(_roiOverlayList.size()) - 1; i >= 0; --i)
+    {
+        if (!_roiOverlayList[static_cast<size_t>(i)].Enabled)
+        {
+            continue;
+        }
+        const RoiRegion dispRoi = GetDisplayRoi(i);
+        const auto handles = ComputeRoiHandles(dispRoi);
+        for (const auto& h : handles)
+        {
+            const double d = QLineF(scenePos, h.ScenePos).length();
+            if (d <= bestHandleDist)
+            {
+                bestHandleDist = d;
+                outIndex = i;
+                outMode = h.Mode;
+                outVertexIdx = h.VertexIndex;
+                foundHandle = true;
+            }
+        }
+    }
+    if (foundHandle)
+    {
+        return true;
+    }
+
+    // 第二轮匹配中心十字点、边框线或内部区域（整体移动位置）
+    for (int i = static_cast<int>(_roiOverlayList.size()) - 1; i >= 0; --i)
+    {
+        if (!_roiOverlayList[static_cast<size_t>(i)].Enabled)
+        {
+            continue;
+        }
+        const RoiRegion dispRoi = GetDisplayRoi(i);
+        const QPointF centerPt(dispRoi.Center.x, dispRoi.Center.y);
+        if (QLineF(scenePos, centerPt).length() <= handleTol)
+        {
+            outIndex = i;
+            outMode = RoiDragMode::MoveBody;
+            outVertexIdx = -1;
+            return true;
+        }
+
+        const QPainterPath path = BuildRoiPainterPath(dispRoi);
+        if (path.contains(scenePos))
+        {
+            outIndex = i;
+            outMode = RoiDragMode::MoveBody;
+            outVertexIdx = -1;
+            return true;
+        }
+
+        bool nearBorder = false;
+        if (dispRoi.Shape == RoiShapeType::Circle || dispRoi.Shape == RoiShapeType::Ring)
+        {
+            const double distC = QLineF(scenePos, centerPt).length();
+            if (std::abs(distC - dispRoi.OuterRadius) <= edgeTol)
+            {
+                nearBorder = true;
+            }
+            else if (dispRoi.Shape == RoiShapeType::Ring && std::abs(distC - dispRoi.InnerRadius) <= edgeTol)
+            {
+                nearBorder = true;
+            }
+        }
+        else if (dispRoi.Shape == RoiShapeType::Rectangle || dispRoi.Shape == RoiShapeType::RotatedRect)
+        {
+            const double hw = dispRoi.Width * 0.5;
+            const double hh = dispRoi.Height * 0.5;
+            const double ang = (dispRoi.Shape == RoiShapeType::RotatedRect) ? dispRoi.AngleDeg : 0.0;
+            const QPointF corners[4] = {
+                centerPt + LocalToSceneOffset(-hw, -hh, ang),
+                centerPt + LocalToSceneOffset(hw, -hh, ang),
+                centerPt + LocalToSceneOffset(hw, hh, ang),
+                centerPt + LocalToSceneOffset(-hw, hh, ang)
+            };
+            for (int k = 0; k < 4; ++k)
+            {
+                if (PointToSegmentDistance(scenePos, corners[k], corners[(k + 1) % 4]) <= edgeTol)
+                {
+                    nearBorder = true;
+                    break;
+                }
+            }
+        }
+        else if (dispRoi.Shape == RoiShapeType::Polygon && dispRoi.PolygonPoints.size() >= 2)
+        {
+            const size_t n = dispRoi.PolygonPoints.size();
+            for (size_t k = 0; k < n; ++k)
+            {
+                const QPointF a(dispRoi.PolygonPoints[k].x, dispRoi.PolygonPoints[k].y);
+                const QPointF b(dispRoi.PolygonPoints[(k + 1) % n].x, dispRoi.PolygonPoints[(k + 1) % n].y);
+                if (PointToSegmentDistance(scenePos, a, b) <= edgeTol)
+                {
+                    nearBorder = true;
+                    break;
+                }
+            }
+        }
+
+        if (nearBorder)
+        {
+            outIndex = i;
+            outMode = RoiDragMode::MoveBody;
+            outVertexIdx = -1;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+Qt::CursorShape ImageViewer::GetCursorForRoiDragMode(const RoiRegion& dispRoi, RoiDragMode mode) const
+{
+    if (mode == RoiDragMode::MoveBody)
+    {
+        return Qt::SizeAllCursor;
+    }
+    if (mode == RoiDragMode::RotateHandle)
+    {
+        return Qt::PointingHandCursor;
+    }
+    if (mode == RoiDragMode::CircleRadius || mode == RoiDragMode::RingInnerRadius || mode == RoiDragMode::PolygonVertex)
+    {
+        return Qt::CrossCursor;
+    }
+
+    double baseDeg = 0.0;
+    switch (mode)
+    {
+        case RoiDragMode::ResizeE:
+        case RoiDragMode::ResizeW:
+            baseDeg = 0.0;
+            break;
+        case RoiDragMode::ResizeSE:
+        case RoiDragMode::ResizeNW:
+            baseDeg = 45.0;
+            break;
+        case RoiDragMode::ResizeS:
+        case RoiDragMode::ResizeN:
+            baseDeg = 90.0;
+            break;
+        case RoiDragMode::ResizeSW:
+        case RoiDragMode::ResizeNE:
+            baseDeg = 135.0;
+            break;
+        default:
+            return Qt::ArrowCursor;
+    }
+
+    const double totalDeg = (dispRoi.Shape == RoiShapeType::RotatedRect)
+                                ? (baseDeg + dispRoi.AngleDeg)
+                                : baseDeg;
+    double modDeg = std::fmod(totalDeg, 180.0);
+    if (modDeg < 0.0)
+    {
+        modDeg += 180.0;
+    }
+
+    if (modDeg < 22.5 || modDeg >= 157.5)
+    {
+        return Qt::SizeHorCursor;
+    }
+    if (modDeg < 67.5)
+    {
+        return Qt::SizeFDiagCursor;
+    }
+    if (modDeg < 112.5)
+    {
+        return Qt::SizeVerCursor;
+    }
+    return Qt::SizeBDiagCursor;
+}
+
+void ImageViewer::ApplyRoiDragAtScenePos(const QPointF& scenePos)
+{
+    if (_roiDragIndex < 0 || _roiDragIndex >= static_cast<int>(_roiOverlayList.size()))
+    {
+        return;
+    }
+
+    RoiRegion disp = _roiDragStartDisp;
+    const QPointF totalDelta = scenePos - _roiDragStartPt;
+
+    if (_roiDragMode == RoiDragMode::MoveBody)
+    {
+        disp.Center.x = _roiDragStartDisp.Center.x + totalDelta.x();
+        disp.Center.y = _roiDragStartDisp.Center.y + totalDelta.y();
+        for (size_t i = 0; i < disp.PolygonPoints.size(); ++i)
+        {
+            disp.PolygonPoints[i].x = _roiDragStartDisp.PolygonPoints[i].x + totalDelta.x();
+            disp.PolygonPoints[i].y = _roiDragStartDisp.PolygonPoints[i].y + totalDelta.y();
+        }
+    }
+    else if (_roiDragMode == RoiDragMode::RotateHandle && disp.Shape == RoiShapeType::RotatedRect)
+    {
+        const double startAng = std::atan2(_roiDragStartPt.y() - _roiDragStartDisp.Center.y,
+                                           _roiDragStartPt.x() - _roiDragStartDisp.Center.x) * 180.0 / kRoiPi;
+        const double curAng = std::atan2(scenePos.y() - _roiDragStartDisp.Center.y,
+                                         scenePos.x() - _roiDragStartDisp.Center.x) * 180.0 / kRoiPi;
+        disp.AngleDeg = NormalizeAngleDegRoi(_roiDragStartDisp.AngleDeg + (curAng - startAng));
+    }
+    else if (_roiDragMode == RoiDragMode::CircleRadius &&
+             (disp.Shape == RoiShapeType::Circle || disp.Shape == RoiShapeType::Ring))
+    {
+        const double dist = std::hypot(scenePos.x() - _roiDragStartDisp.Center.x,
+                                       scenePos.y() - _roiDragStartDisp.Center.y);
+        disp.OuterRadius = std::max(6.0, dist);
+        if (disp.Shape == RoiShapeType::Ring && disp.InnerRadius >= disp.OuterRadius - 2.0)
+        {
+            disp.InnerRadius = std::max(0.0, disp.OuterRadius - 2.0);
+        }
+    }
+    else if (_roiDragMode == RoiDragMode::RingInnerRadius && disp.Shape == RoiShapeType::Ring)
+    {
+        const double dist = std::hypot(scenePos.x() - _roiDragStartDisp.Center.x,
+                                       scenePos.y() - _roiDragStartDisp.Center.y);
+        disp.InnerRadius = std::clamp(dist, 2.0, std::max(2.0, _roiDragStartDisp.OuterRadius - 2.0));
+    }
+    else if (_roiDragMode == RoiDragMode::PolygonVertex && disp.Shape == RoiShapeType::Polygon)
+    {
+        if (_roiDragVertexIndex >= 0 &&
+            _roiDragVertexIndex < static_cast<int>(disp.PolygonPoints.size()))
+        {
+            disp.PolygonPoints[static_cast<size_t>(_roiDragVertexIndex)] = cv::Point2d(scenePos.x(), scenePos.y());
+            double sx = 0.0;
+            double sy = 0.0;
+            for (const auto& pt : disp.PolygonPoints)
+            {
+                sx += pt.x;
+                sy += pt.y;
+            }
+            if (!disp.PolygonPoints.empty())
+            {
+                disp.Center = cv::Point2d(sx / disp.PolygonPoints.size(), sy / disp.PolygonPoints.size());
+            }
+        }
+    }
+    else if (disp.Shape == RoiShapeType::Rectangle || disp.Shape == RoiShapeType::RotatedRect)
+    {
+        const double ang = (disp.Shape == RoiShapeType::RotatedRect) ? _roiDragStartDisp.AngleDeg : 0.0;
+        const double rad = DegToRadRoi(ang);
+        const double c = std::cos(rad);
+        const double s = std::sin(rad);
+
+        // 将鼠标位移投影到矩形自身局部轴，固定对侧锚点实现无漂移精准缩放
+        const double dxLocal = totalDelta.x() * c + totalDelta.y() * s;
+        const double dyLocal = -totalDelta.x() * s + totalDelta.y() * c;
+
+        double left = -_roiDragStartDisp.Width * 0.5;
+        double right = _roiDragStartDisp.Width * 0.5;
+        double top = -_roiDragStartDisp.Height * 0.5;
+        double bottom = _roiDragStartDisp.Height * 0.5;
+
+        const bool moveW = (_roiDragMode == RoiDragMode::ResizeNW ||
+                            _roiDragMode == RoiDragMode::ResizeW ||
+                            _roiDragMode == RoiDragMode::ResizeSW);
+        const bool moveE = (_roiDragMode == RoiDragMode::ResizeNE ||
+                            _roiDragMode == RoiDragMode::ResizeE ||
+                            _roiDragMode == RoiDragMode::ResizeSE);
+        const bool moveN = (_roiDragMode == RoiDragMode::ResizeNW ||
+                            _roiDragMode == RoiDragMode::ResizeN ||
+                            _roiDragMode == RoiDragMode::ResizeNE);
+        const bool moveS = (_roiDragMode == RoiDragMode::ResizeSW ||
+                            _roiDragMode == RoiDragMode::ResizeS ||
+                            _roiDragMode == RoiDragMode::ResizeSE);
+
+        if (moveW) left += dxLocal;
+        if (moveE) right += dxLocal;
+        if (moveN) top += dyLocal;
+        if (moveS) bottom += dyLocal;
+
+        constexpr double kMinExtent = 8.0;
+        if (moveW && right - left < kMinExtent) left = right - kMinExtent;
+        if (moveE && right - left < kMinExtent) right = left + kMinExtent;
+        if (moveN && bottom - top < kMinExtent) top = bottom - kMinExtent;
+        if (moveS && bottom - top < kMinExtent) bottom = top + kMinExtent;
+
+        const double cxLocal = (left + right) * 0.5;
+        const double cyLocal = (top + bottom) * 0.5;
+        disp.Center.x = _roiDragStartDisp.Center.x + (cxLocal * c - cyLocal * s);
+        disp.Center.y = _roiDragStartDisp.Center.y + (cxLocal * s + cyLocal * c);
+        disp.Width = right - left;
+        disp.Height = bottom - top;
+    }
+
+    RoiRegion& target = _roiOverlayList[static_cast<size_t>(_roiDragIndex)];
+    if (_hasActiveFixture && _activeFixture.Valid && target.BindToFixture)
+    {
+        target = FixtureTransformUtils::InverseTransformRoi(disp, _activeFixture, _roiDragOriginalShape);
+    }
+    else
+    {
+        target = disp;
+    }
+
+    RenderRoisOverlay();
+
+    if (disp.Shape == RoiShapeType::Circle || disp.Shape == RoiShapeType::Ring)
+    {
+        ui->lblPixelProbe->setText(
+            QString("调整 ROI: 圆心(%1, %2) 外半径=%3%4")
+                .arg(static_cast<int>(std::round(disp.Center.x)))
+                .arg(static_cast<int>(std::round(disp.Center.y)))
+                .arg(static_cast<int>(std::round(disp.OuterRadius)))
+                .arg(disp.Shape == RoiShapeType::Ring
+                         ? QString(" 内半径=%1").arg(static_cast<int>(std::round(disp.InnerRadius)))
+                         : QString("")));
+    }
+    else if (disp.Shape == RoiShapeType::Polygon)
+    {
+        ui->lblPixelProbe->setText(
+            QString("调整 ROI: 多边形 中心(%1, %2) 顶点数=%3")
+                .arg(static_cast<int>(std::round(disp.Center.x)))
+                .arg(static_cast<int>(std::round(disp.Center.y)))
+                .arg(disp.PolygonPoints.size()));
+    }
+    else
+    {
+        ui->lblPixelProbe->setText(
+            QString("调整 ROI: 中心(%1, %2) 尺寸=%3×%4%5")
+                .arg(static_cast<int>(std::round(disp.Center.x)))
+                .arg(static_cast<int>(std::round(disp.Center.y)))
+                .arg(static_cast<int>(std::round(disp.Width)))
+                .arg(static_cast<int>(std::round(disp.Height)))
+                .arg(disp.Shape == RoiShapeType::RotatedRect
+                         ? QString(" 角度=%1°").arg(QString::number(disp.AngleDeg, 'f', 1))
+                         : QString("")));
+    }
+}
+
+void ImageViewer::UpdateRoiHoverState(const QPointF& scenePos)
+{
+    int hoverIdx = -1;
+    RoiDragMode hoverMode = RoiDragMode::None;
+    int hoverVert = -1;
+    const bool hit = HitTestRoiInteraction(scenePos, hoverIdx, hoverMode, hoverVert);
+
+    if (hit)
+    {
+        const RoiRegion dispRoi = GetDisplayRoi(hoverIdx);
+        ui->graphicsView->viewport()->setCursor(GetCursorForRoiDragMode(dispRoi, hoverMode));
+    }
+    else
+    {
+        ui->graphicsView->viewport()->unsetCursor();
+    }
+
+    if (hoverIdx != _roiHoverIndex || hoverMode != _roiHoverMode || hoverVert != _roiHoverVertexIndex)
+    {
+        _roiHoverIndex = hoverIdx;
+        _roiHoverMode = hoverMode;
+        _roiHoverVertexIndex = hoverVert;
+        RenderRoisOverlay();
+    }
+}
+
+void ImageViewer::RenderRoisOverlay()
+{
+    ClearRoiGraphicsItems();
+
+    const double viewScale = std::max(0.05, ui->graphicsView->transform().m11());
+
+    for (size_t i = 0; i < _roiOverlayList.size(); ++i)
+    {
+        const int idx = static_cast<int>(i);
+        const RoiRegion roi = GetDisplayRoi(idx);
+        QColor color = GetRoiRoleQColor(roi.Role);
+        if (!roi.Enabled)
+        {
+            color.setAlpha(90);
+        }
+
+        const bool isFocused = (_roiDragIndex == idx || _roiHoverIndex == idx);
+        const QPainterPath path = BuildRoiPainterPath(roi);
+
+        auto* shapeItem = new QGraphicsPathItem(path);
+        QPen pen(color, isFocused ? 2.8 : 2.0, roi.Role == RoiRole::ExcludeMask ? Qt::DashLine : Qt::SolidLine);
+        shapeItem->setPen(pen);
+        QColor fill = color;
+        fill.setAlpha(roi.Role == RoiRole::ExcludeMask ? (isFocused ? 60 : 40) : (isFocused ? 38 : 20));
+        shapeItem->setBrush(QBrush(fill));
+        shapeItem->setAcceptedMouseButtons(Qt::NoButton);
+        shapeItem->setZValue(90);
+        _scene->addItem(shapeItem);
+        _roiGraphicsItems.push_back(shapeItem);
+
+        // 构造防重复且包含尺寸简注的清晰标题文字
+        const QString roleName = QString::fromStdString(RoiRoleToDisplayName(roi.Role));
+        const QString rawName = QString::fromStdString(roi.Name).trimmed();
+        QString baseTitle;
+        if (rawName.isEmpty() || rawName == roleName)
+        {
+            baseTitle = roleName;
+        }
+        else if (rawName.startsWith(roleName))
+        {
+            baseTitle = rawName;
+        }
+        else
+        {
+            baseTitle = QString("[%1] %2").arg(roleName, rawName);
+        }
+
+        QString dimSuffix;
+        if (roi.Shape == RoiShapeType::Circle)
+        {
+            dimSuffix = QString(" R=%1").arg(static_cast<int>(std::round(roi.OuterRadius)));
+        }
+        else if (roi.Shape == RoiShapeType::Ring)
+        {
+            dimSuffix = QString(" R=%1/%2")
+                            .arg(static_cast<int>(std::round(roi.InnerRadius)))
+                            .arg(static_cast<int>(std::round(roi.OuterRadius)));
+        }
+        else if (roi.Shape == RoiShapeType::Rectangle || roi.Shape == RoiShapeType::RotatedRect)
+        {
+            dimSuffix = QString(" %1×%2")
+                            .arg(static_cast<int>(std::round(roi.Width)))
+                            .arg(static_cast<int>(std::round(roi.Height)));
+        }
+        const QString titleText = baseTitle + dimSuffix;
+
+        // 屏幕固定像素大小的深色圆角徽章标签，完全遮挡底层纹理并杜绝叠字
+        auto* badgeItem = new QGraphicsPathItem();
+        badgeItem->setFlag(QGraphicsItem::ItemIgnoresTransformations, true);
+        badgeItem->setAcceptedMouseButtons(Qt::NoButton);
+        badgeItem->setZValue(92);
+
+        auto* labelItem = new QGraphicsTextItem(titleText, badgeItem);
+        labelItem->setDefaultTextColor(Qt::white);
+        labelItem->setFont(QFont("Microsoft YaHei UI", 8, QFont::Bold));
+        labelItem->setAcceptedMouseButtons(Qt::NoButton);
+
+        const QRectF textRect = labelItem->boundingRect();
+        const double padX = 5.0;
+        const double padY = 1.0;
+        const double badgeW = textRect.width() + padX * 2.0 + 3.0;
+        const double badgeH = textRect.height() + padY * 2.0;
+
+        const QRectF br = path.boundingRect();
+        const bool placeOutsideTop = (br.top() * viewScale >= badgeH + 6.0);
+        const QRectF bgRect(
+            placeOutsideTop ? 0.0 : 4.0,
+            placeOutsideTop ? (-badgeH - 4.0) : 4.0,
+            badgeW,
+            badgeH);
+
+        QPainterPath bgPath;
+        bgPath.addRoundedRect(bgRect, 3.0, 3.0);
+        badgeItem->setPath(bgPath);
+        badgeItem->setPen(QPen(color, isFocused ? 1.6 : 1.1));
+        badgeItem->setBrush(QBrush(QColor(16, 20, 26, 225)));
+        badgeItem->setPos(br.left(), br.top());
+
+        auto* accentBar = new QGraphicsRectItem(bgRect.left() + 1.5, bgRect.top() + 2.5, 3.0, badgeH - 5.0, badgeItem);
+        accentBar->setPen(Qt::NoPen);
+        accentBar->setBrush(QBrush(color));
+        accentBar->setAcceptedMouseButtons(Qt::NoButton);
+
+        labelItem->setPos(bgRect.left() + padX + 1.0, bgRect.top() + padY - 1.0);
+        _scene->addItem(badgeItem);
+        _roiGraphicsItems.push_back(badgeItem);
+
+        if (_roiEditable && roi.Enabled)
+        {
+            // 1. 中心位置移动手柄（恒定屏幕大小，带十字标记）
+            const bool isCenterActive = (isFocused && (_roiDragMode == RoiDragMode::MoveBody || _roiHoverMode == RoiDragMode::MoveBody));
+            const double cr = isCenterActive ? 6.0 : 4.5;
+            auto* centerHandle = new QGraphicsEllipseItem(-cr, -cr, cr * 2.0, cr * 2.0);
+            centerHandle->setFlag(QGraphicsItem::ItemIgnoresTransformations, true);
+            centerHandle->setPos(roi.Center.x, roi.Center.y);
+            centerHandle->setPen(QPen(Qt::white, 1.5));
+            centerHandle->setBrush(QBrush(isCenterActive ? QColor(255, 225, 70) : color));
+            centerHandle->setAcceptedMouseButtons(Qt::NoButton);
+            centerHandle->setZValue(95);
+            _scene->addItem(centerHandle);
+            _roiGraphicsItems.push_back(centerHandle);
+
+            // 2. 旋转矩形旋转连接虚线
+            const auto handles = ComputeRoiHandles(roi);
+            if (roi.Shape == RoiShapeType::RotatedRect)
+            {
+                const QPointF topMid = QPointF(roi.Center.x, roi.Center.y) + LocalToSceneOffset(0.0, -roi.Height * 0.5, roi.AngleDeg);
+                for (const auto& h : handles)
+                {
+                    if (h.Mode == RoiDragMode::RotateHandle)
+                    {
+                        auto* rotLine = new QGraphicsPathItem();
+                        QPainterPath lp;
+                        lp.moveTo(topMid);
+                        lp.lineTo(h.ScenePos);
+                        rotLine->setPath(lp);
+                        rotLine->setPen(QPen(QColor(180, 140, 255), 1.5, Qt::DashLine));
+                        rotLine->setAcceptedMouseButtons(Qt::NoButton);
+                        rotLine->setZValue(94);
+                        _scene->addItem(rotLine);
+                        _roiGraphicsItems.push_back(rotLine);
+                        break;
+                    }
+                }
+            }
+
+            // 3. 8向角边/半径/顶点/旋转控制手柄（均保持屏幕像素大小清晰可点）
+            for (const auto& h : handles)
+            {
+                const bool isHdlActive = isFocused &&
+                                         ((_roiDragIndex == idx && _roiDragMode == h.Mode && _roiDragVertexIndex == h.VertexIndex) ||
+                                          (_roiHoverIndex == idx && _roiHoverMode == h.Mode && _roiHoverVertexIndex == h.VertexIndex));
+                const double hr = isHdlActive ? 6.0 : 4.5;
+
+                QAbstractGraphicsShapeItem* hdlItem = nullptr;
+                if (h.Mode == RoiDragMode::RotateHandle || h.Mode == RoiDragMode::CircleRadius || h.Mode == RoiDragMode::RingInnerRadius)
+                {
+                    hdlItem = new QGraphicsEllipseItem(-hr, -hr, hr * 2.0, hr * 2.0);
+                }
+                else
+                {
+                    hdlItem = new QGraphicsRectItem(-hr, -hr, hr * 2.0, hr * 2.0);
+                }
+
+                hdlItem->setFlag(QGraphicsItem::ItemIgnoresTransformations, true);
+                hdlItem->setPos(h.ScenePos);
+                if (h.Mode == RoiDragMode::RotateHandle)
+                {
+                    hdlItem->setPen(QPen(Qt::white, 1.5));
+                    hdlItem->setBrush(QBrush(isHdlActive ? QColor(255, 225, 70) : QColor(170, 110, 255)));
+                }
+                else if (h.Mode == RoiDragMode::RingInnerRadius)
+                {
+                    hdlItem->setPen(QPen(Qt::black, 1.4));
+                    hdlItem->setBrush(QBrush(isHdlActive ? QColor(255, 225, 70) : QColor(0, 240, 220)));
+                }
+                else
+                {
+                    hdlItem->setPen(QPen(color, 1.8));
+                    hdlItem->setBrush(QBrush(isHdlActive ? QColor(255, 225, 70) : Qt::white));
+                }
+                hdlItem->setAcceptedMouseButtons(Qt::NoButton);
+                hdlItem->setZValue(96);
+                _scene->addItem(hdlItem);
+                _roiGraphicsItems.push_back(hdlItem);
+            }
+        }
+    }
+}
+
+void ImageViewer::UpdateRoiDraftVisual()
+{
+    if (!_roiDraftItem)
+    {
+        return;
+    }
+
+    QColor c = GetRoiRoleQColor(_drawRole);
+    _roiDraftItem->setPen(QPen(c, 2.0, Qt::DashLine));
+    QPainterPath path;
+
+    if (_drawShape == RoiShapeType::Polygon)
+    {
+        if (!_polygonDraftPts.empty())
+        {
+            path.moveTo(_polygonDraftPts[0].x, _polygonDraftPts[0].y);
+            for (size_t i = 1; i < _polygonDraftPts.size(); ++i)
+            {
+                path.lineTo(_polygonDraftPts[i].x, _polygonDraftPts[i].y);
+            }
+            path.lineTo(_roiCurrentPt);
+        }
+    }
+    else if (_drawShape == RoiShapeType::Circle || _drawShape == RoiShapeType::Ring)
+    {
+        double r = QLineF(_roiStartPt, _roiCurrentPt).length();
+        path.addEllipse(_roiStartPt, r, r);
+        if (_drawShape == RoiShapeType::Ring)
+        {
+            path.addEllipse(_roiStartPt, r * 0.45, r * 0.45);
+        }
+    }
+    else
+    {
+        QRectF rect = QRectF(_roiStartPt, _roiCurrentPt).normalized();
+        path.addRect(rect);
+    }
+
+    _roiDraftItem->setPath(path);
+    _roiDraftItem->setVisible(true);
+}
+
+RoiRegion ImageViewer::BuildDrawnRoi() const
+{
+    RoiRegion roi;
+    roi.Role = _drawRole;
+    roi.Shape = _drawShape;
+    roi.Enabled = true;
+    roi.BindToFixture = (_drawRole != RoiRole::Locating);
+    roi.Name = RoiRoleToDisplayName(_drawRole);
+
+    if (_drawShape == RoiShapeType::Polygon && _polygonDraftPts.size() >= 3)
+    {
+        roi.PolygonPoints = _polygonDraftPts;
+        double sx = 0.0;
+        double sy = 0.0;
+        for (const auto& pt : _polygonDraftPts)
+        {
+            sx += pt.x;
+            sy += pt.y;
+        }
+        roi.Center = cv::Point2d(sx / _polygonDraftPts.size(), sy / _polygonDraftPts.size());
+    }
+    else if (_drawShape == RoiShapeType::Circle || _drawShape == RoiShapeType::Ring)
+    {
+        double r = std::max(6.0, QLineF(_roiStartPt, _roiCurrentPt).length());
+        roi.Center = cv::Point2d(_roiStartPt.x(), _roiStartPt.y());
+        roi.OuterRadius = r;
+        roi.InnerRadius = (_drawShape == RoiShapeType::Ring) ? (r * 0.45) : 0.0;
+    }
+    else
+    {
+        QRectF rect = QRectF(_roiStartPt, _roiCurrentPt).normalized();
+        roi.Center = cv::Point2d(rect.center().x(), rect.center().y());
+        roi.Width = std::max(8.0, rect.width());
+        roi.Height = std::max(8.0, rect.height());
+    }
+    return roi;
+}
+

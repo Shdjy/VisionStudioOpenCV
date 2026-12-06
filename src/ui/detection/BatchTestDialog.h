@@ -7,13 +7,14 @@
 #include <QPushButton>
 #include <QLineEdit>
 #include "../../detection/DetectionTaskManager.h"
+#include "../../bll/FlowGraph.h"
 
 namespace Ui {
 class BatchTestDialog;
 }
 
 /**
- * @brief 批量检测与离线评估对话框
+ * @brief 批量检测与流程验证统计对话框
  */
 class BatchTestDialog : public QDialog
 {
@@ -22,6 +23,7 @@ class BatchTestDialog : public QDialog
 public:
     explicit BatchTestDialog(
         DetectionTaskManager* taskManager,
+        const FlowGraph* flowGraph = nullptr,
         QWidget* parent = nullptr);
     ~BatchTestDialog() override;
 
@@ -34,6 +36,7 @@ private slots:
 private:
     Ui::BatchTestDialog* ui;
     DetectionTaskManager* _taskManager = nullptr;
+    const FlowGraph* _flowGraph = nullptr;
     bool _isCancelled = false;
 
     struct BatchItemRecord

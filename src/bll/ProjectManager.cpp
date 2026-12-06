@@ -12,6 +12,7 @@ namespace
 {
 constexpr const char* ProjectVersionV1 = "1.0";
 constexpr const char* ProjectVersionV2 = "2.0";
+constexpr const char* ProjectVersionV3 = "3.0";
 
 bool ApplyJsonParameter(IOpNode& op, OpParameter& parameter, const QJsonValue& value)
 {
@@ -330,4 +331,97 @@ bool ProjectManager::LoadProject(
 bool ProjectManager::LoadProject(PipelineManager& pipeline, const QString& filePath, QString& errorMsg)
 {
     return LoadProject(pipeline, nullptr, filePath, errorMsg);
+}
+
+bool ProjectManager::SaveProject(
+    const FlowGraph& flowGraph,
+    const DetectionTaskManager* taskManager,
+    const QString& filePath,
+    QString& errorMsg)
+{
+    QJsonObject rootObj;
+    rootObj["version"] = ProjectVersionV3;
+    rootObj["appName"] = "VisionStudio OpenCV";
+    rootObj["flowGraph"] = flowGraph.ToJson();
+
+    if (taskManager)
+    {
+        rootObj["detectionTasks"] = taskManager->ToJson();
+    }
+
+    QJsonDocument doc(rootObj);
+    QFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+    {
+        errorMsg = "无法打开文件以写入: " + file.errorString();
+        Logger::Error("ProjectManager", errorMsg.toStdString());
+        return false;
+    }
+
+    const QByteArray jsonData = doc.toJson(QJsonDocument::Indented);
+    if (file.write(jsonData) != jsonData.size())
+    {
+        errorMsg = "工程文件写入不完整: " + file.errorString();
+        file.close();
+        Logger::Error("ProjectManager", errorMsg.toStdString());
+        return false;
+    }
+    file.close();
+    errorMsg.clear();
+    Logger::Info("ProjectManager", "V3.0 流程图工程已保存至: " + filePath.toStdString());
+    return true;
+}
+
+bool ProjectManager::LoadProject(
+    FlowGraph& flowGraph,
+    DetectionTaskManager* taskManager,
+    const QString& filePath,
+    QString& errorMsg)
+{
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    {
+        errorMsg = "无法打开文件以读取: " + file.errorString();
+        return false;
+    }
+
+    QByteArray data = file.readAll();
+    file.close();
+
+    QJsonParseError parseErr;
+    QJsonDocument doc = QJsonDocument::fromJson(data, &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || !doc.isObject())
+    {
+        errorMsg = "JSON 解析失败: " + parseErr.errorString();
+        return false;
+    }
+
+    QJsonObject rootObj = doc.object();
+    const QString version = rootObj["version"].toString();
+    if (version == ProjectVersionV3 && rootObj.contains("flowGraph") && rootObj["flowGraph"].isObject())
+    {
+        std::string graphErr;
+        if (!flowGraph.FromJson(rootObj["flowGraph"].toObject(), graphErr))
+        {
+            errorMsg = QString::fromStdString(graphErr);
+            return false;
+        }
+        if (taskManager && rootObj.contains("detectionTasks") && rootObj["detectionTasks"].isArray())
+        {
+            taskManager->FromJson(rootObj["detectionTasks"].toArray());
+        }
+        errorMsg.clear();
+        Logger::Info("ProjectManager", "成功加载 V3.0 流程图工程: " + filePath.toStdString());
+        return true;
+    }
+
+    // V1.0 / V2.0 自动兼容转换
+    PipelineManager legacyPipeline;
+    if (!LoadProject(legacyPipeline, taskManager, filePath, errorMsg))
+    {
+        return false;
+    }
+    flowGraph.ConvertFromLegacyPipeline(legacyPipeline);
+    Logger::Info("ProjectManager", "已自动将旧版 V1/V2 工程转换为 DAG 流程图: " + filePath.toStdString());
+    return true;
 }

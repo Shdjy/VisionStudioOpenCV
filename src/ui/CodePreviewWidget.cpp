@@ -35,22 +35,36 @@ void CodePreviewWidget::SetPipelineManager(PipelineManager* pipelineMgr)
     UpdateCodePreview();
 }
 
+void CodePreviewWidget::SetFlowGraph(FlowGraph* flowGraph)
+{
+    _flowGraph = flowGraph;
+    if (_flowGraph)
+    {
+        connect(_flowGraph, &FlowGraph::GraphChanged, this, &CodePreviewWidget::UpdateCodePreview);
+        connect(_flowGraph, &FlowGraph::ExecutionCompleted, this, &CodePreviewWidget::UpdateCodePreview);
+    }
+    UpdateCodePreview();
+}
+
 void CodePreviewWidget::UpdateCodePreview()
 {
-    if (!_pipelineMgr)
-    {
-        ui->txtCode->clear();
-        return;
-    }
-
     std::string code;
-    if (_currentLanguageIndex == 0)
+    if (_flowGraph && _flowGraph->GetNodeCount() > 0)
     {
-        code = _cppGen.Generate(*_pipelineMgr, "input_sample.jpg");
+        code = (_currentLanguageIndex == 0)
+                   ? _cppGen.GenerateFlow(*_flowGraph, "input_sample.jpg")
+                   : _pyGen.GenerateFlow(*_flowGraph, "input_sample.jpg");
+    }
+    else if (_pipelineMgr)
+    {
+        code = (_currentLanguageIndex == 0)
+                   ? _cppGen.Generate(*_pipelineMgr, "input_sample.jpg")
+                   : _pyGen.Generate(*_pipelineMgr, "input_sample.jpg");
     }
     else
     {
-        code = _pyGen.Generate(*_pipelineMgr, "input_sample.jpg");
+        ui->txtCode->clear();
+        return;
     }
 
     ui->txtCode->setPlainText(QString::fromStdString(code));

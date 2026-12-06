@@ -83,6 +83,9 @@ message(STATUS "OpenCV Libraries: ${OpenCV_LIBS}")
 set(CORE_SOURCES
     src/core/IOpNode.cpp
     src/core/OpRegistry.cpp
+    src/core/RoiModel.cpp
+    src/core/FlowNodeAdapter.cpp
+    src/core/FlowNodeRegistry.cpp
     src/core/operators/ColorOps.cpp
     src/core/operators/FilterOps.cpp
     src/core/operators/ThresholdOps.cpp
@@ -99,11 +102,15 @@ set(CORE_SOURCES
     src/core/operators/AdvancedOps.cpp
     src/core/operators/IndustrialOps.cpp
     src/core/operators/GeneralOps.cpp
+    src/core/operators/RoiFixtureOps.cpp
+    src/core/operators/VisionInspectionOps.cpp
+    src/core/operators/LogicJudgmentOps.cpp
 )
 
 set(BLL_SOURCES
     src/bll/PipelineStep.cpp
     src/bll/PipelineManager.cpp
+    src/bll/FlowGraph.cpp
     src/bll/ProjectManager.cpp
     src/bll/PipelineValidator.cpp
 )
@@ -143,7 +150,9 @@ set(UI_SOURCES
     src/ui/ImageViewer.cpp
     src/ui/OperatorTreeWidget.cpp
     src/ui/PipelineListWidget.cpp
+    src/ui/FlowGraphWidget.cpp
     src/ui/PropertyPanel.cpp
+    src/ui/NodePropertyDialog.cpp
     src/ui/CodePreviewWidget.cpp
     src/ui/LogPanelWidget.cpp
     src/ui/HistogramWidget.cpp

@@ -81,4 +81,52 @@ public:
      * @return 高清矢量 QIcon
      */
     static QIcon CreateInspectionReticleIcon(const QColor& color = QColor(255, 167, 38), int size = 64);
+
+    /**
+     * @brief 创建图像放大 (Zoom In) 放大镜加号矢量图标
+     * @param color 图标前景色
+     * @param size 渲染基准分辨率
+     * @return 高清矢量 QIcon
+     */
+    static QIcon CreateZoomInIcon(const QColor& color = QColor(220, 230, 240), int size = 64);
+
+    /**
+     * @brief 创建图像缩小 (Zoom Out) 放大镜减号矢量图标
+     * @param color 图标前景色
+     * @param size 渲染基准分辨率
+     * @return 高清矢量 QIcon
+     */
+    static QIcon CreateZoomOutIcon(const QColor& color = QColor(220, 230, 240), int size = 64);
+
+    /**
+     * @brief 创建自适应视口 (Zoom Fit) 取景四角矢量图标
+     * @param color 图标前景色
+     * @param size 渲染基准分辨率
+     * @return 高清矢量 QIcon
+     */
+    static QIcon CreateZoomFitIcon(const QColor& color = QColor(129, 212, 250), int size = 64);
+
+    /**
+     * @brief 创建 1:1 原始像素比例矢量图标
+     * @param color 图标前景色
+     * @param size 渲染基准分辨率
+     * @return 高清矢量 QIcon
+     */
+    static QIcon CreateZoomOriginalIcon(const QColor& color = QColor(220, 230, 240), int size = 64);
+
+    /**
+     * @brief 创建双视口同步联动 (Sync Views) 双向链条矢量图标
+     * @param color 图标前景色
+     * @param size 渲染基准分辨率
+     * @return 高清矢量 QIcon
+     */
+    static QIcon CreateSyncViewsIcon(const QColor& color = QColor(77, 208, 225), int size = 64);
+
+    /**
+     * @brief 创建测线灰度剖面分析 (Line Profile) 矢量图标
+     * @param color 图标前景色
+     * @param size 渲染基准分辨率
+     * @return 高清矢量 QIcon
+     */
+    static QIcon CreateLineProfileIcon(const QColor& color = QColor(0, 229, 255), int size = 64);
 };

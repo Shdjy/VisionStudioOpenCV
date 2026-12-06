@@ -29,7 +29,7 @@
    <item>
     <widget class="QGroupBox" name="grpTaskSelect">
      <property name="title">
-      <string>检测任务管理</string>
+      <string>质检方案与流程绑定</string>
      </property>
      <layout class="QVBoxLayout" name="vboxTaskSelect">
       <item>
@@ -58,14 +58,14 @@
         <item>
          <widget class="QPushButton" name="btnNewCountTask">
           <property name="text">
-           <string>+ 目标计数任务</string>
+           <string>+ 新建计数方案</string>
           </property>
          </widget>
         </item>
         <item>
          <widget class="QPushButton" name="btnNewDefectTask">
           <property name="text">
-           <string>+ 缺陷检测任务</string>
+           <string>+ 新建缺陷方案</string>
           </property>
          </widget>
         </item>
@@ -77,102 +77,69 @@
    <item>
     <widget class="QGroupBox" name="grpParams">
      <property name="title">
-      <string>核心检测参数与判定规则</string>
+      <string>流程验证状态与兜底公差规则</string>
      </property>
-     <layout class="QFormLayout" name="formParams">
-      <item row="0" column="0">
-       <widget class="QLabel" name="lblParam1">
+     <layout class="QVBoxLayout" name="vboxFlowStatus">
+      <item>
+       <widget class="QLabel" name="lblFlowBindingInfo">
         <property name="text">
-         <string>阈值分割方式:</string>
+         <string>当前质检结果将直接运行并验证“算法流程图”中的全部节点、ROI 位置修正与 NG 判定逻辑。</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+        <property name="styleSheet">
+         <string notr="true">color: #81d4fa; font-size: 11px; padding: 4px; background-color: #263238; border-radius: 3px;</string>
         </property>
        </widget>
       </item>
-      <item row="0" column="1">
-       <widget class="QComboBox" name="cbThreshMethod">
-        <item>
-         <property name="text">
-          <string>Otsu 自动阈值</string>
-         </property>
+      <item>
+       <widget class="QCheckBox" name="chkUseFallbackRules">
+        <property name="text">
+         <string>当流程图未放置 NG 判定节点时，启用下方兜底公差</string>
+        </property>
+        <property name="checked">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <layout class="QFormLayout" name="formFallbackRules">
+        <item row="0" column="0">
+         <widget class="QLabel" name="lblParam4">
+          <property name="text">
+           <string>兜底期望目标数:</string>
+          </property>
+         </widget>
         </item>
-        <item>
-         <property name="text">
-          <string>Adaptive 自适应</string>
-         </property>
+        <item row="0" column="1">
+         <widget class="QSpinBox" name="sbExpectedCount">
+          <property name="maximum">
+           <number>9999</number>
+          </property>
+          <property name="value">
+           <number>12</number>
+          </property>
+         </widget>
         </item>
-        <item>
-         <property name="text">
-          <string>Manual 固定阈值</string>
-         </property>
+        <item row="1" column="0">
+         <widget class="QLabel" name="lblParam5">
+          <property name="text">
+           <string>兜底最大允许缺陷数:</string>
+          </property>
+         </widget>
         </item>
-       </widget>
-      </item>
-      <item row="1" column="0">
-       <widget class="QLabel" name="lblParam2">
-        <property name="text">
-         <string>灵敏度/阈值:</string>
-        </property>
-       </widget>
-      </item>
-      <item row="1" column="1">
-       <widget class="QSpinBox" name="sbThreshold">
-        <property name="maximum">
-         <number>255</number>
-        </property>
-        <property name="value">
-         <number>128</number>
-        </property>
-       </widget>
-      </item>
-      <item row="2" column="0">
-       <widget class="QLabel" name="lblParam3">
-        <property name="text">
-         <string>最小有效面积 (px):</string>
-        </property>
-       </widget>
-      </item>
-      <item row="2" column="1">
-       <widget class="QDoubleSpinBox" name="sbMinArea">
-        <property name="maximum">
-         <double>999999.0</double>
-        </property>
-        <property name="value">
-         <double>30.0</double>
-        </property>
-       </widget>
-      </item>
-      <item row="3" column="0">
-       <widget class="QLabel" name="lblParam4">
-        <property name="text">
-         <string>期望合格数量 (目标计数):</string>
-        </property>
-       </widget>
-      </item>
-      <item row="3" column="1">
-       <widget class="QSpinBox" name="sbExpectedCount">
-        <property name="maximum">
-         <number>9999</number>
-        </property>
-        <property name="value">
-         <number>12</number>
-        </property>
-       </widget>
-      </item>
-      <item row="4" column="0">
-       <widget class="QLabel" name="lblParam5">
-        <property name="text">
-         <string>最大允许缺陷数:</string>
-        </property>
-       </widget>
-      </item>
-      <item row="4" column="1">
-       <widget class="QSpinBox" name="sbMaxDefects">
-        <property name="maximum">
-         <number>999</number>
-        </property>
-        <property name="value">
-         <number>0</number>
-        </property>
-       </widget>
+        <item row="1" column="1">
+         <widget class="QSpinBox" name="sbMaxDefects">
+          <property name="maximum">
+           <number>999</number>
+          </property>
+          <property name="value">
+           <number>0</number>
+          </property>
+         </widget>
+        </item>
+       </layout>
       </item>
      </layout>
     </widget>
@@ -191,7 +158,7 @@
         <string notr="true">font-weight: bold; background-color: #2e7d32; color: white;</string>
        </property>
        <property name="text">
-        <string>▶ 执行当前检测</string>
+        <string>▶ 运行算法流程质检</string>
        </property>
       </widget>
      </item>
@@ -204,7 +171,7 @@
         </size>
        </property>
        <property name="text">
-        <string>批量测试多图...</string>
+        <string>批量跑流程测试...</string>
        </property>
       </widget>
      </item>
@@ -213,7 +180,7 @@
    <item>
     <widget class="QGroupBox" name="grpVerdict">
      <property name="title">
-      <string>综合质量判定结论</string>
+      <string>流程验证与综合质量判定</string>
      </property>
      <layout class="QVBoxLayout" name="vboxVerdict">
       <item>
@@ -228,7 +195,7 @@
          <string notr="true">font-size: 16px; font-weight: bold; padding: 6px; border-radius: 4px; background-color: #333333; color: #cccccc;</string>
         </property>
         <property name="text">
-         <string>待检测</string>
+         <string>待验证</string>
         </property>
         <property name="alignment">
          <set>Qt::AlignCenter</set>
@@ -238,7 +205,7 @@
       <item>
        <widget class="QLabel" name="lblVerdictReasons">
         <property name="text">
-         <string>请点击“执行当前检测”启动算法</string>
+         <string>请编辑算法流程图后点击“运行算法流程质检”</string>
         </property>
         <property name="wordWrap">
          <bool>true</bool>

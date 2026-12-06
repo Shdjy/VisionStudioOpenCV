@@ -18,7 +18,9 @@ enum class OpCategory
     ContourAnalysis,             // 📊 轮廓与连通域分析 (Contours & Connected Components)
     HoughTransform,              // 📏 霍夫特征与几何检测 (Hough Transforms)
     FeatureAndMatch,             // 🎯 特征提取与模板匹配 (Features & Matching)
-    EnhancementAndRestoration    // ✨ 图像增强与修复仿真 (Enhancement & Restoration)
+    EnhancementAndRestoration,   // ✨ 图像增强与修复仿真 (Enhancement & Restoration)
+    RoiAndFixture,               // 📍 定位与 ROI 位置修正 (ROI & Fixture)
+    LogicAndJudgment             // ⚖️ 逻辑与 NG 判定 (Logic & Judgment)
 };
 
 /**
@@ -53,6 +55,10 @@ public:
                 return "🎯 特征提取与模板匹配 (Features & Matching)";
             case OpCategory::EnhancementAndRestoration:
                 return "✨ 图像增强与修复仿真 (Enhancement & Restoration)";
+            case OpCategory::RoiAndFixture:
+                return "📍 定位与 ROI 位置修正 (ROI & Fixture)";
+            case OpCategory::LogicAndJudgment:
+                return "⚖️ 逻辑与 NG 判定 (Logic & Judgment)";
             default:
                 return "📦 其他算子 (Other Operations)";
         }
@@ -71,7 +77,9 @@ public:
             OpCategory::ContourAnalysis,
             OpCategory::HoughTransform,
             OpCategory::FeatureAndMatch,
-            OpCategory::EnhancementAndRestoration
+            OpCategory::EnhancementAndRestoration,
+            OpCategory::RoiAndFixture,
+            OpCategory::LogicAndJudgment
         };
     }
 };

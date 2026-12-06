@@ -13,10 +13,12 @@
 
 BatchTestDialog::BatchTestDialog(
     DetectionTaskManager* taskManager,
+    const FlowGraph* flowGraph,
     QWidget* parent)
     : QDialog(parent)
     , ui(new Ui::BatchTestDialog)
     , _taskManager(taskManager)
+    , _flowGraph(flowGraph)
 {
     ui->setupUi(this);
 
@@ -56,9 +58,9 @@ void BatchTestDialog::OnStartBatch()
         return;
     }
 
-    if (!_taskManager || !_taskManager->GetActiveTask())
+    if ((!_flowGraph || _flowGraph->GetNodeCount() == 0) && (!_taskManager || !_taskManager->GetActiveTask()))
     {
-        QMessageBox::warning(this, "警告", "当前无有效检测任务可执行！");
+        QMessageBox::warning(this, "警告", "当前算法流程图为空且无有效备用检测任务！");
         return;
     }
 
@@ -80,7 +82,7 @@ void BatchTestDialog::OnStartBatch()
     ui->btnStop->setEnabled(true);
     _isCancelled = false;
 
-    const DetectionTask* task = _taskManager->GetActiveTask();
+    const DetectionTask* task = _taskManager ? _taskManager->GetActiveTask() : nullptr;
 
     for (int i = 0; i < fileList.size(); ++i)
     {
@@ -101,7 +103,15 @@ void BatchTestDialog::OnStartBatch()
         InspectionDecision decision;
         std::string errMsg;
 
-        bool ok = DetectionExecutor::ExecuteTask(img, *task, result, decision, errMsg);
+        bool ok = false;
+        if (_flowGraph && _flowGraph->GetNodeCount() > 0)
+        {
+            ok = DetectionExecutor::ExecuteFlowGraph(img, *_flowGraph, task, result, decision, errMsg);
+        }
+        else if (task)
+        {
+            ok = DetectionExecutor::ExecuteTask(img, *task, result, decision, errMsg);
+        }
 
         BatchItemRecord rec;
         rec.FileName = fi.fileName();

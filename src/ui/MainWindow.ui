@@ -103,8 +103,6 @@
    <addaction name="actionClearPipeline"/>
    <addaction name="separator"/>
    <addaction name="actionResetLayout"/>
-   <addaction name="separator"/>
-   <addaction name="actionAbout"/>
   </widget>
   <widget class="QStatusBar" name="statusBar"/>
   <action name="actionOpenImage">

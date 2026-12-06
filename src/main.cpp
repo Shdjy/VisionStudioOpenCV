@@ -1,7 +1,7 @@
 #include <QApplication>
 #include <QFile>
 #include <QIcon>
-#include "core/OpRegistry.h"
+#include "core/FlowNodeRegistry.h"
 #include "ui/MainWindow.h"
 #include "utils/Logger.h"
 
@@ -20,9 +20,9 @@ int main(int argc, char* argv[])
     // 设置全局应用图标
     app.setWindowIcon(QIcon(":/icons/app_icon.png"));
 
-    // 1. 初始化并注册全部 OpenCV 核心算子
-    OpRegistry::Instance().RegisterAllBuiltinOperators();
-    Logger::Info("System", "已成功注册全部 10 大分类 40+ 核心机器视觉算子");
+    // 1. 初始化并注册全部 OpenCV 核心算子与 VisionMaster 流程节点
+    FlowNodeRegistry::Instance().RegisterAllBuiltinNodes();
+    Logger::Info("System", "已成功注册全部核心机器视觉算子与 DAG 流程节点");
 
     // 2. 加载工业级深色样式表
     QFile styleFile(":/styles/dark_style.qss");
