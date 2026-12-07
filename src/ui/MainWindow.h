@@ -2,6 +2,7 @@
 
 #include <QMainWindow>
 #include <QDockWidget>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QSplitter>
 #include <opencv2/opencv.hpp>
@@ -34,6 +35,7 @@ public:
 
 protected:
     void showEvent(QShowEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private slots:
     void OnOpenImage();
@@ -101,6 +103,8 @@ private:
 
     bool _isFirstShow = true;
     bool _preserveSourceViewAfterRoiEdit = false;
+    QElapsedTimer _operatorDockShrinkTimer;
+    bool _isAutoExpandingOperatorDock = false;
 
     void InitUiAndDocks();
     void SetupConnections();

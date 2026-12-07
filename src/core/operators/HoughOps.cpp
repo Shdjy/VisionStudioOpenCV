@@ -78,9 +78,20 @@ std::string HoughLinesPOp::GetPrincipleDoc() const
 
 bool HoughLinesPOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
+    if (input.empty())
+    {
+        errorMsg = "输入图像为空";
+        return false;
+    }
+
     cv::Mat edgeImg;
-    if (input.channels() > 1)
+    if (input.channels() == 4)
+    {
+        cv::cvtColor(input, edgeImg, cv::COLOR_BGRA2GRAY);
+        cv::Canny(edgeImg, edgeImg, 50, 150);
+        cv::cvtColor(input, output, cv::COLOR_BGRA2BGR);
+    }
+    else if (input.channels() > 1)
     {
         cv::cvtColor(input, edgeImg, cv::COLOR_BGR2GRAY);
         cv::Canny(edgeImg, edgeImg, 50, 150);
@@ -89,7 +100,11 @@ bool HoughLinesPOp::Process(const cv::Mat& input, cv::Mat& output, std::string& 
     else
     {
         edgeImg = input.clone();
-        cv::cvtColor(input, output, cv::COLOR_GRAY2BGR);
+        if (edgeImg.depth() != CV_8U)
+        {
+            edgeImg.convertTo(edgeImg, CV_8U);
+        }
+        cv::cvtColor(edgeImg, output, cv::COLOR_GRAY2BGR);
     }
 
     double rho = _params[0].GetDouble();
@@ -125,6 +140,7 @@ std::string HoughLinesPOp::GenerateCppCode(const std::string& inVar, const std::
     int threshold = _params[2].GetInt();
     double minLength = _params[3].GetDouble();
     double maxGap = _params[4].GetDouble();
+    std::string edgeVar = outVar + "_edges";
 
     std::stringstream ss;
     ss << "// 累计概率霍夫直线检测参数配置\n"
@@ -133,9 +149,12 @@ std::string HoughLinesPOp::GenerateCppCode(const std::string& inVar, const std::
        << "int houghThreshold = " << threshold << ";       // 累加器交点投票门限\n"
        << "double minLineLength = " << minLength << ";     // 最小线段长度 (px)\n"
        << "double maxLineGap = " << maxGap << ";        // 同一直线断裂合并间隙\n"
+       << "cv::Mat " << edgeVar << ";\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", " << edgeVar << ", cv::COLOR_BGRA2GRAY); cv::Canny(" << edgeVar << ", " << edgeVar << ", 50, 150); cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_BGRA2BGR); }\n"
+       << "else if (" << inVar << ".channels() > 1) { cv::cvtColor(" << inVar << ", " << edgeVar << ", cv::COLOR_BGR2GRAY); cv::Canny(" << edgeVar << ", " << edgeVar << ", 50, 150); " << outVar << " = " << inVar << ".clone(); }\n"
+       << "else { " << edgeVar << " = " << inVar << ".clone(); cv::cvtColor(" << edgeVar << ", " << outVar << ", cv::COLOR_GRAY2BGR); }\n"
        << "std::vector<cv::Vec4i> lines;\n"
-       << "cv::HoughLinesP(" << inVar << ", lines, rho, theta, houghThreshold, minLineLength, maxLineGap);\n"
-       << "cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_GRAY2BGR);\n"
+       << "cv::HoughLinesP(" << edgeVar << ", lines, rho, theta, houghThreshold, minLineLength, maxLineGap);\n"
        << "for (size_t i = 0; i < lines.size(); ++i) {\n"
        << "    cv::line(" << outVar << ", cv::Point(lines[i][0], lines[i][1]), cv::Point(lines[i][2], lines[i][3]), cv::Scalar(0, 0, 255), 2, cv::LINE_AA);\n"
        << "}";
@@ -149,6 +168,7 @@ std::string HoughLinesPOp::GeneratePythonCode(const std::string& inVar, const st
     int threshold = _params[2].GetInt();
     double minLength = _params[3].GetDouble();
     double maxGap = _params[4].GetDouble();
+    std::string edgeVar = "edges_" + outVar;
 
     std::stringstream ss;
     ss << "# 累计概率霍夫直线检测参数配置\n"
@@ -157,12 +177,20 @@ std::string HoughLinesPOp::GeneratePythonCode(const std::string& inVar, const st
        << "threshold = " << threshold << "                 # 累加器投票门限\n"
        << "min_line_len = " << minLength << "             # 最小线段长度\n"
        << "max_line_gap = " << maxGap << "             # 断裂合并间隙\n"
-       << "lines = cv2.HoughLinesP(" << inVar << ", rho, theta, threshold, minLineLength=min_line_len, maxLineGap=max_line_gap)\n"
-       << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_GRAY2BGR) if len(" << inVar << ".shape) == 2 else " << inVar << ".copy()\n"
+       << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+       << "    " << edgeVar << " = cv2.Canny(cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY), 50, 150)\n"
+       << "    " << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2BGR)\n"
+       << "elif len(" << inVar << ".shape) == 3:\n"
+       << "    " << edgeVar << " = cv2.Canny(cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY), 50, 150)\n"
+       << "    " << outVar << " = " << inVar << ".copy()\n"
+       << "else:\n"
+       << "    " << edgeVar << " = " << inVar << "\n"
+       << "    " << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_GRAY2BGR)\n"
+       << "lines = cv2.HoughLinesP(" << edgeVar << ", rho, theta, threshold, minLineLength=min_line_len, maxLineGap=max_line_gap)\n"
        << "if lines is not None:\n"
        << "    for line in lines:\n"
        << "        x1, y1, x2, y2 = line[0]\n"
-       << "        cv2.line(" << outVar << ", (x1, y1), (x2, y2), (0, 0, 255), 2, cv2.LINE_AA)";
+       << "        cv2.line(" << outVar << ", (int(x1), int(y1)), (int(x2), int(y2)), (0, 0, 255), 2, cv2.LINE_AA)";
     return ss.str();
 }
 
@@ -253,9 +281,19 @@ std::string HoughCirclesOp::GetPrincipleDoc() const
 
 bool HoughCirclesOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
+    if (input.empty())
+    {
+        errorMsg = "输入图像为空";
+        return false;
+    }
+
     cv::Mat gray;
-    if (input.channels() > 1)
+    if (input.channels() == 4)
+    {
+        cv::cvtColor(input, gray, cv::COLOR_BGRA2GRAY);
+        cv::cvtColor(input, output, cv::COLOR_BGRA2BGR);
+    }
+    else if (input.channels() > 1)
     {
         cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
         output = input.clone();
@@ -263,7 +301,11 @@ bool HoughCirclesOp::Process(const cv::Mat& input, cv::Mat& output, std::string&
     else
     {
         gray = input.clone();
-        cv::cvtColor(input, output, cv::COLOR_GRAY2BGR);
+        if (gray.depth() != CV_8U)
+        {
+            gray.convertTo(gray, CV_8U);
+        }
+        cv::cvtColor(gray, output, cv::COLOR_GRAY2BGR);
     }
 
     cv::GaussianBlur(gray, gray, cv::Size(9, 9), 2, 2);
@@ -284,9 +326,7 @@ bool HoughCirclesOp::Process(const cv::Mat& input, cv::Mat& output, std::string&
         {
             cv::Point center(cvRound(circles[i][0]), cvRound(circles[i][1]));
             int radius = cvRound(circles[i][2]);
-            // 圆心
             cv::circle(output, center, 3, cv::Scalar(0, 255, 0), -1, 8, 0);
-            // 圆轮廓
             cv::circle(output, center, radius, cv::Scalar(0, 0, 255), 2, 8, 0);
         }
         return true;
@@ -306,6 +346,7 @@ std::string HoughCirclesOp::GenerateCppCode(const std::string& inVar, const std:
     double param2 = _params[3].GetDouble();
     int minR = _params[4].GetInt();
     int maxR = _params[5].GetInt();
+    std::string grayVar = outVar + "_gray";
 
     std::stringstream ss;
     ss << "// 霍夫圆梯度变换检测参数配置\n"
@@ -315,9 +356,13 @@ std::string HoughCirclesOp::GenerateCppCode(const std::string& inVar, const std:
        << "double param2 = " << param2 << ";               // 圆心投票累加器阈值 (越小检测越灵敏)\n"
        << "int minRadius = " << minR << ";               // 最小检测半径 (px)\n"
        << "int maxRadius = " << maxR << ";              // 最大检测半径 (px)\n"
+       << "cv::Mat " << grayVar << ";\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGRA2GRAY); cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_BGRA2BGR); }\n"
+       << "else if (" << inVar << ".channels() > 1) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGR2GRAY); " << outVar << " = " << inVar << ".clone(); }\n"
+       << "else { " << grayVar << " = " << inVar << ".clone(); cv::cvtColor(" << grayVar << ", " << outVar << ", cv::COLOR_GRAY2BGR); }\n"
+       << "cv::GaussianBlur(" << grayVar << ", " << grayVar << ", cv::Size(9, 9), 2, 2);\n"
        << "std::vector<cv::Vec3f> circles;\n"
-       << "cv::HoughCircles(" << inVar << ", circles, cv::HOUGH_GRADIENT, dp, minDist, param1, param2, minRadius, maxRadius);\n"
-       << "cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_GRAY2BGR);\n"
+       << "cv::HoughCircles(" << grayVar << ", circles, cv::HOUGH_GRADIENT, dp, minDist, param1, param2, minRadius, maxRadius);\n"
        << "for (size_t i = 0; i < circles.size(); ++i) {\n"
        << "    cv::Point center(cvRound(circles[i][0]), cvRound(circles[i][1]));\n"
        << "    int radius = cvRound(circles[i][2]);\n"
@@ -335,6 +380,7 @@ std::string HoughCirclesOp::GeneratePythonCode(const std::string& inVar, const s
     double param2 = _params[3].GetDouble();
     int minR = _params[4].GetInt();
     int maxR = _params[5].GetInt();
+    std::string grayVar = "gray_" + outVar;
 
     std::stringstream ss;
     ss << "# 霍夫圆梯度变换检测参数配置\n"
@@ -344,12 +390,21 @@ std::string HoughCirclesOp::GeneratePythonCode(const std::string& inVar, const s
        << "param2 = " << param2 << "                    # 圆心投票累加器门限\n"
        << "min_radius = " << minR << "                  # 最小半径 (px)\n"
        << "max_radius = " << maxR << "                 # 最大半径 (px)\n"
-       << "circles = cv2.HoughCircles(" << inVar << ", cv2.HOUGH_GRADIENT, dp, min_dist, param1=param1, param2=param2, minRadius=min_radius, maxRadius=max_radius)\n"
-       << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_GRAY2BGR) if len(" << inVar << ".shape) == 2 else " << inVar << ".copy()\n"
+       << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+       << "    " << grayVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY)\n"
+       << "    " << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2BGR)\n"
+       << "elif len(" << inVar << ".shape) == 3:\n"
+       << "    " << grayVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "    " << outVar << " = " << inVar << ".copy()\n"
+       << "else:\n"
+       << "    " << grayVar << " = " << inVar << ".copy()\n"
+       << "    " << outVar << " = cv2.cvtColor(" << grayVar << ", cv2.COLOR_GRAY2BGR)\n"
+       << grayVar << " = cv2.GaussianBlur(" << grayVar << ", (9, 9), 2)\n"
+       << "circles = cv2.HoughCircles(" << grayVar << ", cv2.HOUGH_GRADIENT, dp, min_dist, param1=param1, param2=param2, minRadius=min_radius, maxRadius=max_radius)\n"
        << "if circles is not None:\n"
        << "    circles = np.uint16(np.around(circles))\n"
        << "    for c in circles[0, :]:\n"
-       << "        cv2.circle(" << outVar << ", (c[0], c[1]), 3, (0, 255, 0), -1)\n"
-       << "        cv2.circle(" << outVar << ", (c[0], c[1]), c[2], (0, 0, 255), 2)";
+       << "        cv2.circle(" << outVar << ", (int(c[0]), int(c[1])), 3, (0, 255, 0), -1)\n"
+       << "        cv2.circle(" << outVar << ", (int(c[0]), int(c[1])), int(c[2]), (0, 0, 255), 2)";
     return ss.str();
 }

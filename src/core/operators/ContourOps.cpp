@@ -165,6 +165,7 @@ std::string FindContoursOp::GetPrincipleDoc() const
 
 bool FindContoursOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
+    ClearResults();
     if (input.empty())
     {
         errorMsg = "输入图像为空";
@@ -183,6 +184,13 @@ bool FindContoursOp::Process(const cv::Mat& input, cv::Mat& output, std::string&
     else
     {
         cv::cvtColor(input, binImg, cv::COLOR_BGRA2GRAY);
+    }
+
+    if (binImg.depth() != CV_8U)
+    {
+        cv::Mat bin8u;
+        binImg.convertTo(bin8u, CV_8U);
+        binImg = bin8u;
     }
 
     int modeIdx = _params[0].GetInt();
@@ -289,6 +297,20 @@ bool FindContoursOp::Process(const cv::Mat& input, cv::Mat& output, std::string&
             });
             if (validItems.size() > 5) validItems.resize(5);
         }
+
+        double totalArea = 0.0;
+        double maxFoundArea = 0.0;
+        for (const auto& valid : validItems)
+        {
+            totalArea += valid.Area;
+            if (valid.Area > maxFoundArea)
+            {
+                maxFoundArea = valid.Area;
+            }
+        }
+        AddResult("contours.count", "有效轮廓数量", static_cast<int64_t>(validItems.size()));
+        AddResult("contours.totalArea", "轮廓总面积", totalArea, "px^2");
+        AddResult("contours.maxArea", "最大轮廓面积", maxFoundArea, "px^2");
 
         int haloThick = thickness + 2;
         cv::Scalar haloColor(0, 0, 0); // 黑色底衬反差色
@@ -437,8 +459,11 @@ std::string FindContoursOp::GenerateCppCode(const std::string& inVar, const std:
        << "bool highContrast = " << (highContrast ? "true" : "false") << ";\n"
        << "std::vector<std::vector<cv::Point>> contours;\n"
        << "std::vector<cv::Vec4i> hierarchy;\n"
-       << "cv::Mat binImg = " << inVar << ".channels() == 1 ? " << inVar << ".clone() : cv::Mat();\n"
-       << "if (" << inVar << ".channels() > 1) cv::cvtColor(" << inVar << ", binImg, cv::COLOR_BGR2GRAY);\n"
+       << "cv::Mat binImg;\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", binImg, cv::COLOR_BGRA2GRAY); }\n"
+       << "else if (" << inVar << ".channels() == 3) { cv::cvtColor(" << inVar << ", binImg, cv::COLOR_BGR2GRAY); }\n"
+       << "else { binImg = " << inVar << ".clone(); }\n"
+       << "if (binImg.depth() != CV_8U) { binImg.convertTo(binImg, CV_8U); }\n"
        << "cv::findContours(binImg, contours, hierarchy, contourMode, cv::CHAIN_APPROX_SIMPLE);\n";
 
     if (canvasMode == 1)
@@ -451,8 +476,9 @@ std::string FindContoursOp::GenerateCppCode(const std::string& inVar, const std:
     }
     else
     {
-        ss << "if (" << inVar << ".channels() == 1) cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_GRAY2BGR);\n"
-           << "else " << outVar << " = " << inVar << ".clone();\n";
+        ss << "if (" << inVar << ".channels() == 1) { cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_GRAY2BGR); }\n"
+           << "else if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_BGRA2BGR); }\n"
+           << "else { " << outVar << " = " << inVar << ".clone(); }\n";
     }
 
     ss << "std::vector<std::vector<cv::Point>> filteredContours;\n"
@@ -476,6 +502,15 @@ std::string FindContoursOp::GenerateCppCode(const std::string& inVar, const std:
            << "    filteredContours = { *maxIt };\n"
            << "}\n";
     }
+    else if (filterStrategy == 2 || filterStrategy == 3)
+    {
+        int topK = (filterStrategy == 2) ? 3 : 5;
+        ss << "// 按面积降序并保留 Top-" << topK << "\n"
+           << "std::sort(filteredContours.begin(), filteredContours.end(), [](const auto& a, const auto& b) {\n"
+           << "    return cv::contourArea(a) > cv::contourArea(b);\n"
+           << "});\n"
+           << "if (filteredContours.size() > " << topK << ") { filteredContours.resize(" << topK << "); }\n";
+    }
 
     ss << "// 绘制筛选出的特征轮廓与几何标注 (含反差描边)\n"
        << "for (size_t i = 0; i < filteredContours.size(); ++i) {\n"
@@ -495,6 +530,21 @@ std::string FindContoursOp::GenerateCppCode(const std::string& inVar, const std:
            << "        if (highContrast) cv::line(" << outVar << ", pts[j], pts[(j+1)%4], cv::Scalar(0, 0, 0), lineThickness + 2, cv::LINE_AA);\n"
            << "        cv::line(" << outVar << ", pts[j], pts[(j+1)%4], cv::Scalar(255, 215, 0), lineThickness, cv::LINE_AA);\n"
            << "    }\n";
+    }
+    if (drawType == 3)
+    {
+        ss << "    cv::Point2f cCenter; float cRadius = 0.0f;\n"
+           << "    cv::minEnclosingCircle(filteredContours[i], cCenter, cRadius);\n"
+           << "    if (highContrast) cv::circle(" << outVar << ", cCenter, (int)cRadius, cv::Scalar(0, 0, 0), lineThickness + 2, cv::LINE_AA);\n"
+           << "    cv::circle(" << outVar << ", cCenter, (int)cRadius, cv::Scalar(255, 0, 255), lineThickness, cv::LINE_AA);\n";
+    }
+    if (drawType == 4)
+    {
+        ss << "    std::vector<cv::Point> hull;\n"
+           << "    cv::convexHull(filteredContours[i], hull);\n"
+           << "    std::vector<std::vector<cv::Point>> hulls = { hull };\n"
+           << "    if (highContrast) cv::drawContours(" << outVar << ", hulls, 0, cv::Scalar(0, 0, 0), lineThickness + 2, cv::LINE_AA);\n"
+           << "    cv::drawContours(" << outVar << ", hulls, 0, cv::Scalar(255, 255, 0), lineThickness, cv::LINE_AA);\n";
     }
     if (showLabels)
     {
@@ -529,7 +579,14 @@ std::string FindContoursOp::GeneratePythonCode(const std::string& inVar, const s
        << "min_w, min_h = " << minWidth << ", " << minHeight << "          # 最小长宽阈值\n"
        << "line_thickness = " << thickness << "\n"
        << "high_contrast = " << (highContrast ? "True" : "False") << "\n"
-       << "bin_img = " << inVar << " if len(" << inVar << ".shape) == 2 else cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+       << "    bin_img = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY)\n"
+       << "elif len(" << inVar << ".shape) == 3:\n"
+       << "    bin_img = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "else:\n"
+       << "    bin_img = " << inVar << "\n"
+       << "if bin_img.dtype != np.uint8:\n"
+       << "    bin_img = bin_img.astype(np.uint8)\n"
        << "contours, hierarchy = cv2.findContours(bin_img, contour_mode, cv2.CHAIN_APPROX_SIMPLE)\n";
 
     if (canvasMode == 1)
@@ -542,7 +599,12 @@ std::string FindContoursOp::GeneratePythonCode(const std::string& inVar, const s
     }
     else
     {
-        ss << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_GRAY2BGR) if len(" << inVar << ".shape) == 2 else " << inVar << ".copy()\n";
+        ss << "if len(" << inVar << ".shape) == 2:\n"
+           << "    " << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_GRAY2BGR)\n"
+           << "elif " << inVar << ".shape[2] == 4:\n"
+           << "    " << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2BGR)\n"
+           << "else:\n"
+           << "    " << outVar << " = " << inVar << ".copy()\n";
     }
 
     ss << "filtered_contours = []\n"
@@ -561,6 +623,12 @@ std::string FindContoursOp::GeneratePythonCode(const std::string& inVar, const s
            << "if len(filtered_contours) > 0:\n"
            << "    filtered_contours = [max(filtered_contours, key=cv2.contourArea)]\n";
     }
+    else if (filterStrategy == 2 || filterStrategy == 3)
+    {
+        int topK = (filterStrategy == 2) ? 3 : 5;
+        ss << "# 按面积降序并保留 Top-" << topK << "\n"
+           << "filtered_contours = sorted(filtered_contours, key=cv2.contourArea, reverse=True)[:" << topK << "]\n";
+    }
 
     ss << "for i, cnt in enumerate(filtered_contours):\n"
        << "    if high_contrast:\n"
@@ -576,10 +644,24 @@ std::string FindContoursOp::GeneratePythonCode(const std::string& inVar, const s
     if (drawType == 2 || drawType == 5)
     {
         ss << "    rect = cv2.minAreaRect(cnt)\n"
-           << "    box = np.int0(cv2.boxPoints(rect))\n"
+           << "    box = cv2.boxPoints(rect).astype(np.int32)\n"
            << "    if high_contrast:\n"
            << "        cv2.drawContours(" << outVar << ", [box], 0, (0, 0, 0), line_thickness + 2, cv2.LINE_AA)\n"
            << "    cv2.drawContours(" << outVar << ", [box], 0, (255, 215, 0), line_thickness, cv2.LINE_AA)\n";
+    }
+    if (drawType == 3)
+    {
+        ss << "    (cx, cy), radius = cv2.minEnclosingCircle(cnt)\n"
+           << "    if high_contrast:\n"
+           << "        cv2.circle(" << outVar << ", (int(cx), int(cy)), int(radius), (0, 0, 0), line_thickness + 2, cv2.LINE_AA)\n"
+           << "    cv2.circle(" << outVar << ", (int(cx), int(cy)), int(radius), (255, 0, 255), line_thickness, cv2.LINE_AA)\n";
+    }
+    if (drawType == 4)
+    {
+        ss << "    hull = cv2.convexHull(cnt)\n"
+           << "    if high_contrast:\n"
+           << "        cv2.drawContours(" << outVar << ", [hull], 0, (0, 0, 0), line_thickness + 2, cv2.LINE_AA)\n"
+           << "    cv2.drawContours(" << outVar << ", [hull], 0, (255, 255, 0), line_thickness, cv2.LINE_AA)\n";
     }
     if (showLabels)
     {

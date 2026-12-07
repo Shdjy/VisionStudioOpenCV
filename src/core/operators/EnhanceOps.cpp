@@ -181,7 +181,11 @@ std::string EqualizeHistOp::GetPrincipleDoc() const
 
 bool EqualizeHistOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
+    if (input.empty())
+    {
+        errorMsg = "输入图像为空";
+        return false;
+    }
 
     int mode = _params[0].GetInt();
     int blend = _params[1].GetInt();
@@ -189,18 +193,35 @@ bool EqualizeHistOp::Process(const cv::Mat& input, cv::Mat& output, std::string&
 
     try
     {
-        cv::Mat eqMat;
-
-        if (input.channels() == 1 || mode == 0)
+        cv::Mat workInput = input;
+        if (input.channels() == 4 && mode != 0)
         {
-            cv::Mat gray = input;
-            if (input.channels() > 1) cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
+            cv::cvtColor(input, workInput, cv::COLOR_BGRA2BGR);
+        }
+
+        cv::Mat eqMat;
+        if (workInput.channels() == 1 || mode == 0)
+        {
+            cv::Mat gray = workInput;
+            if (workInput.channels() == 4)
+            {
+                cv::cvtColor(workInput, gray, cv::COLOR_BGRA2GRAY);
+            }
+            else if (workInput.channels() == 3)
+            {
+                cv::cvtColor(workInput, gray, cv::COLOR_BGR2GRAY);
+            }
+            if (gray.depth() != CV_8U)
+            {
+                gray.convertTo(gray, CV_8U);
+            }
             cv::equalizeHist(gray, eqMat);
+            workInput = gray;
         }
         else if (mode == 1) // HSV V
         {
             cv::Mat hsv;
-            cv::cvtColor(input, hsv, cv::COLOR_BGR2HSV);
+            cv::cvtColor(workInput, hsv, cv::COLOR_BGR2HSV);
             std::vector<cv::Mat> hsvChannels;
             cv::split(hsv, hsvChannels);
             cv::equalizeHist(hsvChannels[2], hsvChannels[2]);
@@ -210,7 +231,7 @@ bool EqualizeHistOp::Process(const cv::Mat& input, cv::Mat& output, std::string&
         else if (mode == 2) // YCrCb Y
         {
             cv::Mat ycrcb;
-            cv::cvtColor(input, ycrcb, cv::COLOR_BGR2YCrCb);
+            cv::cvtColor(workInput, ycrcb, cv::COLOR_BGR2YCrCb);
             std::vector<cv::Mat> ycrcbChannels;
             cv::split(ycrcb, ycrcbChannels);
             cv::equalizeHist(ycrcbChannels[0], ycrcbChannels[0]);
@@ -220,14 +241,17 @@ bool EqualizeHistOp::Process(const cv::Mat& input, cv::Mat& output, std::string&
         else // BGR split
         {
             std::vector<cv::Mat> bgrChannels;
-            cv::split(input, bgrChannels);
-            for (auto& ch : bgrChannels) cv::equalizeHist(ch, ch);
+            cv::split(workInput, bgrChannels);
+            for (auto& ch : bgrChannels)
+            {
+                cv::equalizeHist(ch, ch);
+            }
             cv::merge(bgrChannels, eqMat);
         }
 
-        if (blend < 100 && input.channels() == eqMat.channels())
+        if (blend < 100 && workInput.channels() == eqMat.channels())
         {
-            cv::addWeighted(eqMat, alpha, input, 1.0 - alpha, 0, output);
+            cv::addWeighted(eqMat, alpha, workInput, 1.0 - alpha, 0, output);
         }
         else
         {
@@ -253,14 +277,27 @@ std::string EqualizeHistOp::GenerateCppCode(const std::string& inVar, const std:
     if (mode == 0)
     {
         ss << "cv::Mat gray_" << outVar << ";\n"
-           << "if (" << inVar << ".channels() > 1) cv::cvtColor(" << inVar << ", gray_" << outVar << ", cv::COLOR_BGR2GRAY);\n"
-           << "else gray_" << outVar << " = " << inVar << ";\n"
+           << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", gray_" << outVar << ", cv::COLOR_BGRA2GRAY); }\n"
+           << "else if (" << inVar << ".channels() == 3) { cv::cvtColor(" << inVar << ", gray_" << outVar << ", cv::COLOR_BGR2GRAY); }\n"
+           << "else { gray_" << outVar << " = " << inVar << "; }\n"
            << "cv::equalizeHist(gray_" << outVar << ", " << outVar << ");";
+        if (blend < 100)
+        {
+            ss << "\ncv::addWeighted(" << outVar << ", " << alpha << ", gray_" << outVar << ", " << (1.0 - alpha) << ", 0, " << outVar << ");";
+        }
+        return ss.str();
     }
-    else if (mode == 1)
+
+    std::string bgrVar = "bgr_" + outVar;
+    ss << "cv::Mat " << bgrVar << ";\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", " << bgrVar << ", cv::COLOR_BGRA2BGR); }\n"
+       << "else if (" << inVar << ".channels() == 1) { cv::cvtColor(" << inVar << ", " << bgrVar << ", cv::COLOR_GRAY2BGR); }\n"
+       << "else { " << bgrVar << " = " << inVar << "; }\n";
+
+    if (mode == 1)
     {
         ss << "cv::Mat hsv_" << outVar << ";\n"
-           << "cv::cvtColor(" << inVar << ", hsv_" << outVar << ", cv::COLOR_BGR2HSV);\n"
+           << "cv::cvtColor(" << bgrVar << ", hsv_" << outVar << ", cv::COLOR_BGR2HSV);\n"
            << "std::vector<cv::Mat> hsvChannels;\n"
            << "cv::split(hsv_" << outVar << ", hsvChannels);\n"
            << "cv::equalizeHist(hsvChannels[2], hsvChannels[2]);\n"
@@ -270,7 +307,7 @@ std::string EqualizeHistOp::GenerateCppCode(const std::string& inVar, const std:
     else if (mode == 2)
     {
         ss << "cv::Mat ycrcb_" << outVar << ";\n"
-           << "cv::cvtColor(" << inVar << ", ycrcb_" << outVar << ", cv::COLOR_BGR2YCrCb);\n"
+           << "cv::cvtColor(" << bgrVar << ", ycrcb_" << outVar << ", cv::COLOR_BGR2YCrCb);\n"
            << "std::vector<cv::Mat> ycrcbChannels;\n"
            << "cv::split(ycrcb_" << outVar << ", ycrcbChannels);\n"
            << "cv::equalizeHist(ycrcbChannels[0], ycrcbChannels[0]);\n"
@@ -280,14 +317,14 @@ std::string EqualizeHistOp::GenerateCppCode(const std::string& inVar, const std:
     else
     {
         ss << "std::vector<cv::Mat> bgrChannels;\n"
-           << "cv::split(" << inVar << ", bgrChannels);\n"
+           << "cv::split(" << bgrVar << ", bgrChannels);\n"
            << "for (auto& ch : bgrChannels) cv::equalizeHist(ch, ch);\n"
            << "cv::merge(bgrChannels, " << outVar << ");";
     }
 
     if (blend < 100)
     {
-        ss << "\ncv::addWeighted(" << outVar << ", " << alpha << ", " << inVar << ", " << (1.0 - alpha) << ", 0, " << outVar << ");";
+        ss << "\ncv::addWeighted(" << outVar << ", " << alpha << ", " << bgrVar << ", " << (1.0 - alpha) << ", 0, " << outVar << ");";
     }
     return ss.str();
 }
@@ -302,12 +339,31 @@ std::string EqualizeHistOp::GeneratePythonCode(const std::string& inVar, const s
     ss << "# 直方图均衡化参数配置 (模式: " << mode << ", 混合度: " << blend << "%)\n";
     if (mode == 0)
     {
-        ss << "gray = " << inVar << " if len(" << inVar << ".shape) == 2 else cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+        ss << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+           << "    gray = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY)\n"
+           << "elif len(" << inVar << ".shape) == 3:\n"
+           << "    gray = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+           << "else:\n"
+           << "    gray = " << inVar << "\n"
            << outVar << " = cv2.equalizeHist(gray)";
+        if (blend < 100)
+        {
+            ss << "\n" << outVar << " = cv2.addWeighted(" << outVar << ", " << alpha << ", gray, " << (1.0 - alpha) << ", 0)";
+        }
+        return ss.str();
     }
-    else if (mode == 1)
+
+    std::string bgrVar = "bgr_" + outVar;
+    ss << "if len(" << inVar << ".shape) == 2:\n"
+       << "    " << bgrVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_GRAY2BGR)\n"
+       << "elif " << inVar << ".shape[2] == 4:\n"
+       << "    " << bgrVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2BGR)\n"
+       << "else:\n"
+       << "    " << bgrVar << " = " << inVar << "\n";
+
+    if (mode == 1)
     {
-        ss << "hsv = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2HSV)\n"
+        ss << "hsv = cv2.cvtColor(" << bgrVar << ", cv2.COLOR_BGR2HSV)\n"
            << "h, s, v = cv2.split(hsv)\n"
            << "v = cv2.equalizeHist(v)\n"
            << "hsv = cv2.merge([h, s, v])\n"
@@ -315,7 +371,7 @@ std::string EqualizeHistOp::GeneratePythonCode(const std::string& inVar, const s
     }
     else if (mode == 2)
     {
-        ss << "ycrcb = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2YCrCb)\n"
+        ss << "ycrcb = cv2.cvtColor(" << bgrVar << ", cv2.COLOR_BGR2YCrCb)\n"
            << "y, cr, cb = cv2.split(ycrcb)\n"
            << "y = cv2.equalizeHist(y)\n"
            << "ycrcb = cv2.merge([y, cr, cb])\n"
@@ -323,14 +379,14 @@ std::string EqualizeHistOp::GeneratePythonCode(const std::string& inVar, const s
     }
     else
     {
-        ss << "channels = cv2.split(" << inVar << ")\n"
+        ss << "channels = cv2.split(" << bgrVar << ")\n"
            << "eq_channels = [cv2.equalizeHist(ch) for ch in channels]\n"
            << outVar << " = cv2.merge(eq_channels)";
     }
 
     if (blend < 100)
     {
-        ss << "\n" << outVar << " = cv2.addWeighted(" << outVar << ", " << alpha << ", " << inVar << ", " << (1.0 - alpha) << ", 0)";
+        ss << "\n" << outVar << " = cv2.addWeighted(" << outVar << ", " << alpha << ", " << bgrVar << ", " << (1.0 - alpha) << ", 0)";
     }
     return ss.str();
 }
@@ -378,12 +434,29 @@ std::string CLAHEOp::GetPrincipleDoc() const
 
 bool CLAHEOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
+    if (input.empty())
+    {
+        errorMsg = "输入图像为空";
+        return false;
+    }
+
     cv::Mat gray = input;
-    if (input.channels() > 1) cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
+    if (input.channels() == 4)
+    {
+        cv::cvtColor(input, gray, cv::COLOR_BGRA2GRAY);
+    }
+    else if (input.channels() > 1)
+    {
+        cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
+    }
+
+    if (gray.depth() != CV_8U && gray.depth() != CV_16U)
+    {
+        gray.convertTo(gray, CV_8U);
+    }
 
     double clipLimit = _params[0].GetDouble();
-    int grid = _params[1].GetInt();
+    int grid = std::max(1, _params[1].GetInt());
 
     try
     {
@@ -401,28 +474,40 @@ bool CLAHEOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorM
 std::string CLAHEOp::GenerateCppCode(const std::string& inVar, const std::string& outVar) const
 {
     double clipLimit = _params[0].GetDouble();
-    int grid = _params[1].GetInt();
+    int grid = std::max(1, _params[1].GetInt());
+    std::string grayVar = outVar + "_gray";
 
     std::stringstream ss;
     ss << "// CLAHE限制对比度自适应直方图均衡化参数配置\n"
        << "double clipLimit = " << clipLimit << ";          // 局部对比度截断限制 (防止过度放大噪点)\n"
        << "int tileGrid = " << grid << ";               // 分块网格尺寸\n"
+       << "cv::Mat " << grayVar << ";\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGRA2GRAY); }\n"
+       << "else if (" << inVar << ".channels() > 1) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGR2GRAY); }\n"
+       << "else { " << grayVar << " = " << inVar << "; }\n"
        << "cv::Ptr<cv::CLAHE> clahe = cv::createCLAHE(clipLimit, cv::Size(tileGrid, tileGrid));\n"
-       << "clahe->apply(" << inVar << ", " << outVar << ");";
+       << "clahe->apply(" << grayVar << ", " << outVar << ");";
     return ss.str();
 }
 
 std::string CLAHEOp::GeneratePythonCode(const std::string& inVar, const std::string& outVar) const
 {
     double clipLimit = _params[0].GetDouble();
-    int grid = _params[1].GetInt();
+    int grid = std::max(1, _params[1].GetInt());
+    std::string grayVar = "gray_" + outVar;
 
     std::stringstream ss;
     ss << "# CLAHE限制对比度自适应直方图均衡化参数配置\n"
        << "clip_limit = " << clipLimit << "              # 局部对比度截断限制\n"
        << "tile_grid = (" << grid << ", " << grid << ")           # 分块网格尺寸\n"
+       << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+       << "    " << grayVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY)\n"
+       << "elif len(" << inVar << ".shape) == 3:\n"
+       << "    " << grayVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "else:\n"
+       << "    " << grayVar << " = " << inVar << "\n"
        << "clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=tile_grid)\n"
-       << outVar << " = clahe.apply(" << inVar << ")";
+       << outVar << " = clahe.apply(" << grayVar << ")";
     return ss.str();
 }
 
@@ -546,7 +631,12 @@ std::string InvertOp::GetPrincipleDoc() const
 
 bool InvertOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
+    if (input.empty())
+    {
+        errorMsg = "输入图像为空";
+        return false;
+    }
+
     int mode = _params[0].GetInt();
     int blend = _params[1].GetInt();
     double alpha = blend / 100.0;
@@ -558,13 +648,15 @@ bool InvertOp::Process(const cv::Mat& input, cv::Mat& output, std::string& error
         {
             cv::bitwise_not(input, invMat);
         }
-        else if (input.channels() == 3)
+        else if (input.channels() >= 3)
         {
             std::vector<cv::Mat> chs;
             cv::split(input, chs);
-            if (mode == 1) cv::bitwise_not(chs[0], chs[0]);
-            else if (mode == 2) cv::bitwise_not(chs[1], chs[1]);
-            else if (mode == 3) cv::bitwise_not(chs[2], chs[2]);
+            int targetCh = mode - 1;
+            if (targetCh >= 0 && targetCh < static_cast<int>(chs.size()) && targetCh < 3)
+            {
+                cv::bitwise_not(chs[targetCh], chs[targetCh]);
+            }
             cv::merge(chs, invMat);
         }
 
@@ -599,10 +691,18 @@ std::string InvertOp::GenerateCppCode(const std::string& inVar, const std::strin
     }
     else
     {
-        ss << "std::vector<cv::Mat> chs;\n"
-           << "cv::split(" << inVar << ", chs);\n"
-           << "cv::bitwise_not(chs[" << (mode - 1) << "], chs[" << (mode - 1) << "]);\n"
-           << "cv::merge(chs, " << outVar << ");";
+        int chIdx = mode - 1;
+        ss << "if (" << inVar << ".channels() > " << chIdx << ")\n"
+           << "{\n"
+           << "    std::vector<cv::Mat> chs;\n"
+           << "    cv::split(" << inVar << ", chs);\n"
+           << "    cv::bitwise_not(chs[" << chIdx << "], chs[" << chIdx << "]);\n"
+           << "    cv::merge(chs, " << outVar << ");\n"
+           << "}\n"
+           << "else\n"
+           << "{\n"
+           << "    cv::bitwise_not(" << inVar << ", " << outVar << ");\n"
+           << "}";
     }
 
     if (blend < 100)
@@ -626,9 +726,13 @@ std::string InvertOp::GeneratePythonCode(const std::string& inVar, const std::st
     }
     else
     {
-        ss << "chs = list(cv2.split(" << inVar << "))\n"
-           << "chs[" << (mode - 1) << "] = cv2.bitwise_not(chs[" << (mode - 1) << "])\n"
-           << outVar << " = cv2.merge(chs)";
+        int chIdx = mode - 1;
+        ss << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] > " << chIdx << ":\n"
+           << "    chs = list(cv2.split(" << inVar << "))\n"
+           << "    chs[" << chIdx << "] = cv2.bitwise_not(chs[" << chIdx << "])\n"
+           << "    " << outVar << " = cv2.merge(chs)\n"
+           << "else:\n"
+           << "    " << outVar << " = cv2.bitwise_not(" << inVar << ")";
     }
 
     if (blend < 100)

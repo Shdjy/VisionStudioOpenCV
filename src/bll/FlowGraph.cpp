@@ -453,6 +453,23 @@ bool FlowGraph::TopologicalSort(std::vector<std::string>& outNodeOrder, std::str
     return true;
 }
 
+void FlowGraph::SetOrientation(FlowOrientation orientation, bool relayout)
+{
+    if (_orientation == orientation && !relayout)
+    {
+        return;
+    }
+
+    _orientation = orientation;
+    if (relayout && !_nodes.empty())
+    {
+        AutoLayout();
+        return;
+    }
+
+    emit GraphChanged();
+}
+
 void FlowGraph::AutoLayout()
 {
     std::vector<std::string> order;
@@ -477,15 +494,32 @@ void FlowGraph::AutoLayout()
     }
 
     std::map<int, int> laneCounter;
-    const double xSpacing = 270.0;
-    const double ySpacing = 150.0;
-    for (const auto& id : order)
+    if (_orientation == FlowOrientation::Vertical)
     {
-        int d = depth[id];
-        int lane = laneCounter[d]++;
-        if (FlowGraphNode* n = FindNode(id))
+        const double xSpacing = 310.0;
+        const double ySpacing = 148.0;
+        for (const auto& id : order)
         {
-            n->Position = QPointF(60.0 + d * xSpacing, 60.0 + lane * ySpacing);
+            int d = depth[id];
+            int lane = laneCounter[d]++;
+            if (FlowGraphNode* n = FindNode(id))
+            {
+                n->Position = QPointF(60.0 + lane * xSpacing, 40.0 + d * ySpacing);
+            }
+        }
+    }
+    else
+    {
+        const double xSpacing = 270.0;
+        const double ySpacing = 150.0;
+        for (const auto& id : order)
+        {
+            int d = depth[id];
+            int lane = laneCounter[d]++;
+            if (FlowGraphNode* n = FindNode(id))
+            {
+                n->Position = QPointF(60.0 + d * xSpacing, 60.0 + lane * ySpacing);
+            }
         }
     }
     emit GraphChanged();
@@ -876,6 +910,7 @@ QJsonObject FlowGraph::ToJson() const
     QJsonObject obj;
     obj["nextNodeSeq"] = _nextNodeSeq;
     obj["nextEdgeSeq"] = _nextEdgeSeq;
+    obj["orientation"] = (_orientation == FlowOrientation::Vertical) ? "vertical" : "horizontal";
 
     QJsonArray nodesArr;
     for (const auto& gn : _nodes)
@@ -939,6 +974,9 @@ bool FlowGraph::FromJson(const QJsonObject& obj, std::string& outError)
     FlowGraph staged;
     staged._nextNodeSeq = std::max(1, obj["nextNodeSeq"].toInt(1));
     staged._nextEdgeSeq = std::max(1, obj["nextEdgeSeq"].toInt(1));
+    staged._orientation = (obj["orientation"].toString("horizontal") == "vertical")
+                              ? FlowOrientation::Vertical
+                              : FlowOrientation::Horizontal;
 
     QJsonArray nodesArr = obj["nodes"].toArray();
     for (const auto& item : nodesArr)
@@ -1011,6 +1049,7 @@ bool FlowGraph::FromJson(const QJsonObject& obj, std::string& outError)
     _edges = std::move(staged._edges);
     _nextNodeSeq = staged._nextNodeSeq;
     _nextEdgeSeq = staged._nextEdgeSeq;
+    _orientation = staged._orientation;
     _lastSummary = FlowExecutionSummary{};
     emit GraphChanged();
     return true;

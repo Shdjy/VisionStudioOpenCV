@@ -36,13 +36,15 @@ cv::Mat ResolveBranchImage(int secSourceCode, const cv::Mat& currentInput, const
     {
         cv::Size sz = (targetSize.width > 0 && targetSize.height > 0) ? targetSize : (currentInput.empty() ? cv::Size(640, 480) : currentInput.size());
         int ch = (targetChannels > 0) ? targetChannels : (currentInput.empty() ? 3 : currentInput.channels());
-        result = cv::Mat(sz, ch == 1 ? CV_8UC1 : CV_8UC3, cv::Scalar::all(255));
+        int matType = (ch == 1) ? CV_8UC1 : ((ch == 4) ? CV_8UC4 : CV_8UC3);
+        result = cv::Mat(sz, matType, cv::Scalar::all(255));
     }
     else if (secSourceCode == 7) // 纯黑底板
     {
         cv::Size sz = (targetSize.width > 0 && targetSize.height > 0) ? targetSize : (currentInput.empty() ? cv::Size(640, 480) : currentInput.size());
         int ch = (targetChannels > 0) ? targetChannels : (currentInput.empty() ? 3 : currentInput.channels());
-        result = cv::Mat(sz, ch == 1 ? CV_8UC1 : CV_8UC3, cv::Scalar::all(0));
+        int matType = (ch == 1) ? CV_8UC1 : ((ch == 4) ? CV_8UC4 : CV_8UC3);
+        result = cv::Mat(sz, matType, cv::Scalar::all(0));
     }
     else
     {
@@ -60,17 +62,41 @@ cv::Mat ResolveBranchImage(int secSourceCode, const cv::Mat& currentInput, const
         cv::resize(result, result, targetSize);
     }
 
-    // 通道数对齐
+    // 通道数对齐 (完整兼容 1 / 3 / 4 通道)
     if (targetChannels > 0 && result.channels() != targetChannels)
     {
-        if (targetChannels == 3 && result.channels() == 1)
+        if (targetChannels == 4 && result.channels() == 1)
+        {
+            cv::cvtColor(result, result, cv::COLOR_GRAY2BGRA);
+        }
+        else if (targetChannels == 4 && result.channels() == 3)
+        {
+            cv::cvtColor(result, result, cv::COLOR_BGR2BGRA);
+        }
+        else if (targetChannels == 3 && result.channels() == 1)
         {
             cv::cvtColor(result, result, cv::COLOR_GRAY2BGR);
+        }
+        else if (targetChannels == 3 && result.channels() == 4)
+        {
+            cv::cvtColor(result, result, cv::COLOR_BGRA2BGR);
         }
         else if (targetChannels == 1 && result.channels() == 3)
         {
             cv::cvtColor(result, result, cv::COLOR_BGR2GRAY);
         }
+        else if (targetChannels == 1 && result.channels() == 4)
+        {
+            cv::cvtColor(result, result, cv::COLOR_BGRA2GRAY);
+        }
+    }
+
+    // 像素位深对齐 (避免 CV_32F 与 CV_8U 等跨深度计算异常)
+    if (!currentInput.empty() && result.depth() != currentInput.depth())
+    {
+        cv::Mat converted;
+        result.convertTo(converted, currentInput.depth());
+        result = converted;
     }
 
     return result;
@@ -497,8 +523,23 @@ bool MaskApplyOp::Process(const cv::Mat& input, cv::Mat& output, std::string& er
     try
     {
         cv::Mat mask;
-        if (input.channels() > 1) cv::cvtColor(input, mask, cv::COLOR_BGR2GRAY);
-        else mask = input.clone();
+        if (input.channels() == 4)
+        {
+            cv::cvtColor(input, mask, cv::COLOR_BGRA2GRAY);
+        }
+        else if (input.channels() > 1)
+        {
+            cv::cvtColor(input, mask, cv::COLOR_BGR2GRAY);
+        }
+        else
+        {
+            mask = input.clone();
+        }
+
+        if (mask.depth() != CV_8U)
+        {
+            mask.convertTo(mask, CV_8U);
+        }
 
         cv::threshold(mask, mask, cutoff, 255, inv ? cv::THRESH_BINARY_INV : cv::THRESH_BINARY);
 

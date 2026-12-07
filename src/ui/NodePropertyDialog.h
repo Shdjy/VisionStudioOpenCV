@@ -25,6 +25,12 @@ public:
     PropertyPanel* GetPropertyPanel() const { return _propertyPanel; }
 
     /**
+     * @brief 设置弹窗默认锚定参考控件（例如中间流程图区域，避免遮挡右侧图像视口）
+     * @param regionWidget 目标参考控件指针
+     */
+    void SetAnchorRegionWidget(QWidget* regionWidget) { _anchorRegionWidget = regionWidget; }
+
+    /**
      * @brief 打开或刷新指定节点的参数编辑窗口
      * @param nodeId 流程图节点 ID
      * @param nodeDisplayTitle 节点展示名称
@@ -36,5 +42,6 @@ signals:
 
 private:
     PropertyPanel* _propertyPanel = nullptr;
+    QWidget* _anchorRegionWidget = nullptr;
     bool _hasPositioned = false;
 };

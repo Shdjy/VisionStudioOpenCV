@@ -1,5 +1,98 @@
 #include "ThresholdOps.h"
+#include <algorithm>
 #include <sstream>
+
+namespace
+{
+/**
+ * @brief 将输入图像安全转换为单通道灰度图
+ * @param input 输入图像（支持 1/3/4 通道）
+ * @param require8U 是否要求转为 CV_8UC1（Otsu 与自适应阈值要求 8 位单通道）
+ * @return 单通道灰度图像
+ */
+cv::Mat EnsureThresholdGray(const cv::Mat& input, bool require8U)
+{
+    cv::Mat gray;
+    if (input.channels() == 4)
+    {
+        cv::cvtColor(input, gray, cv::COLOR_BGRA2GRAY);
+    }
+    else if (input.channels() == 3)
+    {
+        cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
+    }
+    else
+    {
+        gray = input;
+    }
+
+    if (require8U && gray.depth() != CV_8U)
+    {
+        cv::Mat gray8U;
+        gray.convertTo(gray8U, CV_8U);
+        return gray8U;
+    }
+    return gray;
+}
+
+/**
+ * @brief 生成灰度前置转换 C++ 代码片段
+ * @param inVar 输入变量名
+ * @param grayVar 灰度临时变量名
+ * @param require8U 是否追加 8 位深度转换
+ * @return C++ 代码字符串
+ */
+std::string EmitCppGrayPrep(const std::string& inVar, const std::string& grayVar, bool require8U)
+{
+    std::stringstream ss;
+    ss << "cv::Mat " << grayVar << ";\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGRA2GRAY); }\n"
+       << "else if (" << inVar << ".channels() == 3) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGR2GRAY); }\n"
+       << "else { " << grayVar << " = " << inVar << "; }\n";
+    if (require8U)
+    {
+        ss << "if (" << grayVar << ".depth() != CV_8U) { " << grayVar << ".convertTo(" << grayVar << ", CV_8U); }\n";
+    }
+    return ss.str();
+}
+
+/**
+ * @brief 生成灰度前置转换 Python 代码片段
+ * @param inVar 输入变量名
+ * @param grayVar 灰度临时变量名
+ * @param require8U 是否追加 uint8 转换
+ * @return Python 代码字符串
+ */
+std::string EmitPyGrayPrep(const std::string& inVar, const std::string& grayVar, bool require8U)
+{
+    std::stringstream ss;
+    ss << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+       << "    " << grayVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY)\n"
+       << "elif len(" << inVar << ".shape) == 3:\n"
+       << "    " << grayVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "else:\n"
+       << "    " << grayVar << " = " << inVar << "\n";
+    if (require8U)
+    {
+        ss << "if " << grayVar << ".dtype != np.uint8:\n"
+           << "    " << grayVar << " = " << grayVar << ".astype(np.uint8)\n";
+    }
+    return ss.str();
+}
+
+/**
+ * @brief 将自适应阈值块大小规范化为 >= 3 的奇数
+ */
+int NormalizeAdaptiveBlockSize(int blockSize)
+{
+    int normalized = std::max(3, blockSize);
+    if (normalized % 2 == 0)
+    {
+        normalized += 1;
+    }
+    return normalized;
+}
+}
 
 // ---------------- ThresholdOp ----------------
 ThresholdOp::ThresholdOp()
@@ -69,24 +162,36 @@ std::string ThresholdOp::GetPrincipleDoc() const
 
 bool ThresholdOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
-    cv::Mat gray = input;
-    if (input.channels() > 1)
+    if (input.empty())
     {
-        cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
+        errorMsg = "输入图像为空";
+        return false;
     }
 
     double thresh = _params[0].GetDouble();
     double maxval = _params[1].GetDouble();
     int typeIdx = _params[2].GetInt();
     int cvType = cv::THRESH_BINARY;
-    if (typeIdx == 1) cvType = cv::THRESH_BINARY_INV;
-    else if (typeIdx == 2) cvType = cv::THRESH_TRUNC;
-    else if (typeIdx == 3) cvType = cv::THRESH_TOZERO;
-    else if (typeIdx == 4) cvType = cv::THRESH_TOZERO_INV;
+    if (typeIdx == 1)
+    {
+        cvType = cv::THRESH_BINARY_INV;
+    }
+    else if (typeIdx == 2)
+    {
+        cvType = cv::THRESH_TRUNC;
+    }
+    else if (typeIdx == 3)
+    {
+        cvType = cv::THRESH_TOZERO;
+    }
+    else if (typeIdx == 4)
+    {
+        cvType = cv::THRESH_TOZERO_INV;
+    }
 
     try
     {
+        cv::Mat gray = EnsureThresholdGray(input, false);
         cv::threshold(gray, output, thresh, maxval, cvType);
         return true;
     }
@@ -103,17 +208,31 @@ std::string ThresholdOp::GenerateCppCode(const std::string& inVar, const std::st
     double maxval = _params[1].GetDouble();
     int typeIdx = _params[2].GetInt();
     std::string typeStr = "cv::THRESH_BINARY";
-    if (typeIdx == 1) typeStr = "cv::THRESH_BINARY_INV";
-    else if (typeIdx == 2) typeStr = "cv::THRESH_TRUNC";
-    else if (typeIdx == 3) typeStr = "cv::THRESH_TOZERO";
-    else if (typeIdx == 4) typeStr = "cv::THRESH_TOZERO_INV";
+    if (typeIdx == 1)
+    {
+        typeStr = "cv::THRESH_BINARY_INV";
+    }
+    else if (typeIdx == 2)
+    {
+        typeStr = "cv::THRESH_TRUNC";
+    }
+    else if (typeIdx == 3)
+    {
+        typeStr = "cv::THRESH_TOZERO";
+    }
+    else if (typeIdx == 4)
+    {
+        typeStr = "cv::THRESH_TOZERO_INV";
+    }
 
+    std::string grayVar = outVar + "_gray";
     std::stringstream ss;
     ss << "// 固定阈值分割参数配置\n"
+       << EmitCppGrayPrep(inVar, grayVar, false)
        << "double thresholdValue = " << thresh << ";    // 目标分割阈值\n"
        << "double maxValue = " << maxval << ";            // 满足条件时的最大值\n"
        << "int thresholdType = " << typeStr << ";\n"
-       << "cv::threshold(" << inVar << ", " << outVar << ", thresholdValue, maxValue, thresholdType);";
+       << "cv::threshold(" << grayVar << ", " << outVar << ", thresholdValue, maxValue, thresholdType);";
     return ss.str();
 }
 
@@ -123,17 +242,31 @@ std::string ThresholdOp::GeneratePythonCode(const std::string& inVar, const std:
     double maxval = _params[1].GetDouble();
     int typeIdx = _params[2].GetInt();
     std::string typeStr = "cv2.THRESH_BINARY";
-    if (typeIdx == 1) typeStr = "cv2.THRESH_BINARY_INV";
-    else if (typeIdx == 2) typeStr = "cv2.THRESH_TRUNC";
-    else if (typeIdx == 3) typeStr = "cv2.THRESH_TOZERO";
-    else if (typeIdx == 4) typeStr = "cv2.THRESH_TOZERO_INV";
+    if (typeIdx == 1)
+    {
+        typeStr = "cv2.THRESH_BINARY_INV";
+    }
+    else if (typeIdx == 2)
+    {
+        typeStr = "cv2.THRESH_TRUNC";
+    }
+    else if (typeIdx == 3)
+    {
+        typeStr = "cv2.THRESH_TOZERO";
+    }
+    else if (typeIdx == 4)
+    {
+        typeStr = "cv2.THRESH_TOZERO_INV";
+    }
 
+    std::string grayVar = "gray_" + outVar;
     std::stringstream ss;
     ss << "# 固定阈值分割参数配置\n"
+       << EmitPyGrayPrep(inVar, grayVar, false)
        << "thresh_val = " << thresh << "              # 目标分割阈值\n"
        << "max_val = " << maxval << "                 # 满足条件时的最大值\n"
        << "thresh_type = " << typeStr << "\n"
-       << "_, " << outVar << " = cv2.threshold(" << inVar << ", thresh_val, max_val, thresh_type)";
+       << "_, " << outVar << " = cv2.threshold(" << grayVar << ", thresh_val, max_val, thresh_type)";
     return ss.str();
 }
 
@@ -185,11 +318,10 @@ std::string OtsuThresholdOp::GetPrincipleDoc() const
 
 bool OtsuThresholdOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
-    cv::Mat gray = input;
-    if (input.channels() > 1)
+    if (input.empty())
     {
-        cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
+        errorMsg = "输入图像为空";
+        return false;
     }
 
     double maxval = _params[0].GetDouble();
@@ -198,6 +330,7 @@ bool OtsuThresholdOp::Process(const cv::Mat& input, cv::Mat& output, std::string
 
     try
     {
+        cv::Mat gray = EnsureThresholdGray(input, true);
         cv::threshold(gray, output, 0, maxval, flag);
         return true;
     }
@@ -213,12 +346,14 @@ std::string OtsuThresholdOp::GenerateCppCode(const std::string& inVar, const std
     double maxval = _params[0].GetDouble();
     bool inv = _params[1].GetBool();
     std::string typeStr = inv ? "cv::THRESH_BINARY_INV | cv::THRESH_OTSU" : "cv::THRESH_BINARY | cv::THRESH_OTSU";
+    std::string grayVar = outVar + "_gray";
 
     std::stringstream ss;
     ss << "// Otsu大津自适应阈值分割 (自动计算类间方差最大阈值)\n"
+       << EmitCppGrayPrep(inVar, grayVar, true)
        << "double maxValue = " << maxval << ";\n"
        << "int thresholdType = " << typeStr << ";\n"
-       << "double autoThresh = cv::threshold(" << inVar << ", " << outVar << ", 0, maxValue, thresholdType);";
+       << "double autoThresh = cv::threshold(" << grayVar << ", " << outVar << ", 0, maxValue, thresholdType);";
     return ss.str();
 }
 
@@ -227,12 +362,14 @@ std::string OtsuThresholdOp::GeneratePythonCode(const std::string& inVar, const 
     double maxval = _params[0].GetDouble();
     bool inv = _params[1].GetBool();
     std::string typeStr = inv ? "cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU" : "cv2.THRESH_BINARY + cv2.THRESH_OTSU";
+    std::string grayVar = "gray_" + outVar;
 
     std::stringstream ss;
     ss << "# Otsu大津自适应阈值分割 (自动计算类间方差最大阈值)\n"
+       << EmitPyGrayPrep(inVar, grayVar, true)
        << "max_val = " << maxval << "\n"
        << "thresh_type = " << typeStr << "\n"
-       << "auto_thresh, " << outVar << " = cv2.threshold(" << inVar << ", 0, max_val, thresh_type)";
+       << "auto_thresh, " << outVar << " = cv2.threshold(" << grayVar << ", 0, max_val, thresh_type)";
     return ss.str();
 }
 
@@ -279,6 +416,13 @@ AdaptiveThresholdOp::AdaptiveThresholdOp()
     cParam.MaxValue = 20.0;
     cParam.Step = 0.5;
     _params.push_back(cParam);
+
+    OpParameter invParam;
+    invParam.Name = "invert";
+    invParam.DisplayName = "反相二值化 (Invert - 提取暗目标为白色)";
+    invParam.Type = ParamType::CheckBox;
+    invParam.Value = false;
+    _params.push_back(invParam);
 }
 
 std::string AdaptiveThresholdOp::GetPrincipleDoc() const
@@ -292,36 +436,39 @@ std::string AdaptiveThresholdOp::GetPrincipleDoc() const
            "        T(x, y) = Mean_Block(x, y) - C        (若选用 Mean 模式)\n"
            "        T(x, y) = Gaussian_Block(x, y) - C    (若选用 Gaussian 模式)\n"
            "\n"
-           "   2. 像素判定:\n"
+           "   2. 像素判定 (THRESH_BINARY):\n"
            "        dst(x, y) = maxval    (若 src(x, y) > T(x, y))\n"
            "        dst(x, y) = 0         (若 src(x, y) ≤ T(x, y))\n"
+           "      若开启 invert (THRESH_BINARY_INV)，则亮背景压黑、暗文字/暗缺陷变白（与后续膨胀腐蚀更匹配）。\n"
            "```\n\n"
            "**【符号与参数解析】**\n"
-           "- **blockSize**：局部统计邻域大小，必须为奇数（如 11, 21, 31），需大于目标物体的线宽；\n"
+           "- **blockSize**：局部统计邻域大小，必须为 ≥3 的奇数（如 11, 21, 31），需大于目标物体的线宽；\n"
            "- **C**：常数微调偏移量，用于抑制平坦背景区域的虚假颗粒噪点；\n"
-           "- **method**：均值加权或高斯正态加权。";
+           "- **method**：均值加权或高斯正态加权；\n"
+           "- **invert**：反相输出开关（适合白纸黑字或亮背景暗缺陷提取）。";
 }
 
 bool AdaptiveThresholdOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
-    cv::Mat gray = input;
-    if (input.channels() > 1)
+    if (input.empty())
     {
-        cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
+        errorMsg = "输入图像为空";
+        return false;
     }
 
     double maxval = _params[0].GetDouble();
     int methodIdx = _params[1].GetInt();
-    int blockSize = _params[2].GetInt();
-    if (blockSize % 2 == 0) blockSize += 1;
+    int blockSize = NormalizeAdaptiveBlockSize(_params[2].GetInt());
     double C = _params[3].GetDouble();
+    bool inv = (_params.size() > 4) ? _params[4].GetBool() : false;
 
     int cvMethod = (methodIdx == 0) ? cv::ADAPTIVE_THRESH_MEAN_C : cv::ADAPTIVE_THRESH_GAUSSIAN_C;
+    int cvType = inv ? cv::THRESH_BINARY_INV : cv::THRESH_BINARY;
 
     try
     {
-        cv::adaptiveThreshold(gray, output, maxval, cvMethod, cv::THRESH_BINARY, blockSize, C);
+        cv::Mat gray = EnsureThresholdGray(input, true);
+        cv::adaptiveThreshold(gray, output, maxval, cvMethod, cvType, blockSize, C);
         return true;
     }
     catch (const cv::Exception& e)
@@ -335,19 +482,22 @@ std::string AdaptiveThresholdOp::GenerateCppCode(const std::string& inVar, const
 {
     double maxval = _params[0].GetDouble();
     int methodIdx = _params[1].GetInt();
-    int blockSize = _params[2].GetInt();
-    if (blockSize % 2 == 0) blockSize += 1;
+    int blockSize = NormalizeAdaptiveBlockSize(_params[2].GetInt());
     double C = _params[3].GetDouble();
+    bool inv = (_params.size() > 4) ? _params[4].GetBool() : false;
     std::string methodStr = (methodIdx == 0) ? "cv::ADAPTIVE_THRESH_MEAN_C" : "cv::ADAPTIVE_THRESH_GAUSSIAN_C";
+    std::string typeStr = inv ? "cv::THRESH_BINARY_INV" : "cv::THRESH_BINARY";
+    std::string grayVar = outVar + "_gray";
 
     std::stringstream ss;
     ss << "// 局部自适应阈值 (解决光照不均问题)\n"
+       << EmitCppGrayPrep(inVar, grayVar, true)
        << "double maxValue = " << maxval << ";\n"
        << "int adaptiveMethod = " << methodStr << ";\n"
-       << "int thresholdType = cv::THRESH_BINARY;\n"
+       << "int thresholdType = " << typeStr << ";\n"
        << "int blockSize = " << blockSize << ";            // 局部窗口大小 (奇数)\n"
        << "double C = " << C << ";                   // 常数偏移量\n"
-       << "cv::adaptiveThreshold(" << inVar << ", " << outVar << ", maxValue, adaptiveMethod, thresholdType, blockSize, C);";
+       << "cv::adaptiveThreshold(" << grayVar << ", " << outVar << ", maxValue, adaptiveMethod, thresholdType, blockSize, C);";
     return ss.str();
 }
 
@@ -355,19 +505,22 @@ std::string AdaptiveThresholdOp::GeneratePythonCode(const std::string& inVar, co
 {
     double maxval = _params[0].GetDouble();
     int methodIdx = _params[1].GetInt();
-    int blockSize = _params[2].GetInt();
-    if (blockSize % 2 == 0) blockSize += 1;
+    int blockSize = NormalizeAdaptiveBlockSize(_params[2].GetInt());
     double C = _params[3].GetDouble();
+    bool inv = (_params.size() > 4) ? _params[4].GetBool() : false;
     std::string methodStr = (methodIdx == 0) ? "cv2.ADAPTIVE_THRESH_MEAN_C" : "cv2.ADAPTIVE_THRESH_GAUSSIAN_C";
+    std::string typeStr = inv ? "cv2.THRESH_BINARY_INV" : "cv2.THRESH_BINARY";
+    std::string grayVar = "gray_" + outVar;
 
     std::stringstream ss;
     ss << "# 局部自适应阈值 (解决光照不均问题)\n"
+       << EmitPyGrayPrep(inVar, grayVar, true)
        << "max_value = " << maxval << "\n"
        << "adaptive_method = " << methodStr << "\n"
-       << "threshold_type = cv2.THRESH_BINARY\n"
+       << "threshold_type = " << typeStr << "\n"
        << "block_size = " << blockSize << "            # 局部窗口大小 (奇数)\n"
        << "c = " << C << "                     # 常数偏移量\n"
-       << outVar << " = cv2.adaptiveThreshold(" << inVar << ", max_value, adaptive_method, threshold_type, block_size, c)";
+       << outVar << " = cv2.adaptiveThreshold(" << grayVar << ", max_value, adaptive_method, threshold_type, block_size, c)";
     return ss.str();
 }
 
@@ -439,13 +592,19 @@ bool InRangeOp::Process(const cv::Mat& input, cv::Mat& output, std::string& erro
 {
     if (input.empty()) { errorMsg = "输入图像为空"; return false; }
     cv::Mat hsv;
-    if (input.channels() == 3)
+    if (input.channels() == 4)
+    {
+        cv::Mat bgr;
+        cv::cvtColor(input, bgr, cv::COLOR_BGRA2BGR);
+        cv::cvtColor(bgr, hsv, cv::COLOR_BGR2HSV);
+    }
+    else if (input.channels() == 3)
     {
         cv::cvtColor(input, hsv, cv::COLOR_BGR2HSV);
     }
     else
     {
-        errorMsg = "InRange 要求输入必须为 3 通道 BGR 图像";
+        errorMsg = "InRange 要求输入必须为 3 通道或 4 通道彩色图像";
         return false;
     }
 

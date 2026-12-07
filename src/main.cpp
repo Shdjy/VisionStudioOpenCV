@@ -13,7 +13,7 @@ int main(int argc, char* argv[])
 #endif
 
     QApplication app(argc, argv);
-    app.setApplicationName("VisionStudio OpenCV");
+    app.setApplicationName("VisionStudio");
     app.setApplicationVersion("1.0.0");
     app.setOrganizationName("VisionStudio");
 

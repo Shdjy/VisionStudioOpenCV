@@ -735,6 +735,9 @@ bool BarcodeQrOp::Process(const cv::Mat& input, cv::Mat& output, std::string& er
             output = input.clone();
         }
 
+        // 确保送入解码器的图像为 BGR 或单通道灰度 (避免 BGRA 四通道触发兼容异常)
+        const cv::Mat detectInput = (input.channels() == 4) ? output.clone() : input;
+
         struct DecodedCode
         {
             std::string Text;
@@ -748,7 +751,7 @@ bool BarcodeQrOp::Process(const cv::Mat& input, cv::Mat& output, std::string& er
             cv::QRCodeDetector detector;
             std::vector<std::string> decodedInfo;
             std::vector<std::vector<cv::Point2f>> points;
-            if (detector.detectAndDecodeMulti(input, decodedInfo, points))
+            if (detector.detectAndDecodeMulti(detectInput, decodedInfo, points))
             {
                 for (size_t index = 0; index < decodedInfo.size() && index < points.size(); ++index)
                 {
@@ -767,17 +770,27 @@ bool BarcodeQrOp::Process(const cv::Mat& input, cv::Mat& output, std::string& er
             std::vector<std::string> decodedInfo;
             std::vector<std::string> decodedTypes;
             cv::Mat points;
-            if (detector.detectAndDecodeWithType(input, decodedInfo, decodedTypes, points) && !points.empty())
+            if (detector.detectAndDecodeWithType(detectInput, decodedInfo, decodedTypes, points) && !points.empty() && points.total() >= 4)
             {
                 cv::Mat pointRows = points.reshape(2, static_cast<int>(points.total() / 4));
-                for (size_t codeIndex = 0; codeIndex < decodedInfo.size(); ++codeIndex)
+                const int rowCount = pointRows.rows;
+                for (size_t codeIndex = 0; codeIndex < decodedInfo.size() && static_cast<int>(codeIndex) < rowCount; ++codeIndex)
                 {
+                    if (decodedInfo[codeIndex].empty())
+                    {
+                        continue;
+                    }
+                    std::string codeType = "Barcode";
+                    if (codeIndex < decodedTypes.size() && !decodedTypes[codeIndex].empty())
+                    {
+                        codeType = decodedTypes[codeIndex];
+                    }
                     std::vector<cv::Point2f> codePoints;
                     for (int pointIndex = 0; pointIndex < 4; ++pointIndex)
                     {
                         codePoints.push_back(pointRows.at<cv::Point2f>(static_cast<int>(codeIndex), pointIndex));
                     }
-                    decodedCodes.push_back({ decodedInfo[codeIndex], decodedTypes[codeIndex], codePoints });
+                    decodedCodes.push_back({ decodedInfo[codeIndex], codeType, codePoints });
                 }
             }
         }
@@ -932,6 +945,14 @@ SkeletonThinningOp::SkeletonThinningOp()
     threshParam.MinValue = 0;
     threshParam.MaxValue = 255;
     _params.push_back(threshParam);
+
+    OpParameter invertParam;
+    invertParam.Name = "invert";
+    invertParam.DisplayName = "反相二值化 (Invert - 提取暗目标骨架)";
+    invertParam.Tooltip = "开启后以黑色暗目标作为提取骨架的前景 (THRESH_BINARY_INV)";
+    invertParam.Type = ParamType::CheckBox;
+    invertParam.Value = false;
+    _params.push_back(invertParam);
 }
 
 std::string SkeletonThinningOp::GetPrincipleDoc() const
@@ -958,11 +979,16 @@ bool SkeletonThinningOp::Process(const cv::Mat& input, cv::Mat& output, std::str
     }
 
     int method = _params[0].GetInt();
-    int maxIters = _params[1].GetInt();
+    int maxIters = std::max(1, _params[1].GetInt());
     int threshVal = _params[2].GetInt();
+    bool invert = (_params.size() > 3) ? _params[3].GetBool() : false;
 
     cv::Mat gray;
-    if (input.channels() == 3)
+    if (input.channels() == 4)
+    {
+        cv::cvtColor(input, gray, cv::COLOR_BGRA2GRAY);
+    }
+    else if (input.channels() == 3)
     {
         cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
     }
@@ -971,14 +997,22 @@ bool SkeletonThinningOp::Process(const cv::Mat& input, cv::Mat& output, std::str
         gray = input.clone();
     }
 
+    if (gray.depth() != CV_8U)
+    {
+        cv::Mat gray8u;
+        gray.convertTo(gray8u, CV_8U);
+        gray = gray8u;
+    }
+
     cv::Mat binary;
+    int binFlag = invert ? cv::THRESH_BINARY_INV : cv::THRESH_BINARY;
     if (threshVal == 0)
     {
-        cv::threshold(gray, binary, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+        cv::threshold(gray, binary, 0, 255, binFlag | cv::THRESH_OTSU);
     }
     else
     {
-        cv::threshold(gray, binary, threshVal, 255, cv::THRESH_BINARY);
+        cv::threshold(gray, binary, threshVal, 255, binFlag);
     }
 
     if (method == 0)
@@ -1092,36 +1126,95 @@ bool SkeletonThinningOp::Process(const cv::Mat& input, cv::Mat& output, std::str
 std::string SkeletonThinningOp::GenerateCppCode(const std::string& inVar, const std::string& outVar) const
 {
     std::ostringstream ss;
+    int method = _params[0].GetInt();
+    int maxIters = std::max(1, _params[1].GetInt());
     int thresh = _params[2].GetInt();
-    int maxIters = _params[1].GetInt();
+    bool invert = (_params.size() > 3) ? _params[3].GetBool() : false;
+    std::string binFlag = invert ? "cv::THRESH_BINARY_INV" : "cv::THRESH_BINARY";
 
-    ss << "// 🦴 骨架提取与图像细化 (Zhang-Suen Thinning)\n";
-    ss << "cv::Mat gray, binary;\n";
-    ss << "if (" << inVar << ".channels() == 3) cv::cvtColor(" << inVar << ", gray, cv::COLOR_BGR2GRAY);\n";
-    ss << "else gray = " << inVar << ".clone();\n";
+    ss << "// 骨架提取与图像细化 (" << (method == 0 ? "形态学骨架近似 / 标准纯OpenCV" : "Morphological Skeleton") << ")\n"
+       << "cv::Mat gray, binary;\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", gray, cv::COLOR_BGRA2GRAY); }\n"
+       << "else if (" << inVar << ".channels() == 3) { cv::cvtColor(" << inVar << ", gray, cv::COLOR_BGR2GRAY); }\n"
+       << "else { gray = " << inVar << ".clone(); }\n"
+       << "if (gray.depth() != CV_8U) { gray.convertTo(gray, CV_8U); }\n";
     if (thresh == 0)
-        ss << "cv::threshold(gray, binary, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);\n";
+    {
+        ss << "cv::threshold(gray, binary, 0, 255, " << binFlag << " | cv::THRESH_OTSU);\n";
+    }
     else
-        ss << "cv::threshold(gray, binary, " << thresh << ", 255, cv::THRESH_BINARY);\n";
-    ss << "// 应用 Zhang-Suen 细化算法 (maxIters=" << maxIters << ")\n";
-    ss << outVar << " = binary.clone();\n";
+    {
+        ss << "cv::threshold(gray, binary, " << thresh << ", 255, " << binFlag << ");\n";
+    }
+    ss << outVar << " = cv::Mat::zeros(binary.size(), CV_8UC1);\n"
+       << "cv::Mat skelElement = cv::getStructuringElement(cv::MORPH_CROSS, cv::Size(3, 3));\n"
+       << "cv::Mat skelWork = binary.clone(), skelEroded, skelTemp;\n"
+       << "for (int iter = 0; iter < " << maxIters << "; ++iter)\n"
+       << "{\n"
+       << "    cv::erode(skelWork, skelEroded, skelElement);\n"
+       << "    cv::dilate(skelEroded, skelTemp, skelElement);\n"
+       << "    cv::subtract(skelWork, skelTemp, skelTemp);\n"
+       << "    cv::bitwise_or(" << outVar << ", skelTemp, " << outVar << ");\n"
+       << "    skelEroded.copyTo(skelWork);\n"
+       << "    if (cv::countNonZero(skelWork) == 0) { break; }\n"
+       << "}";
     return ss.str();
 }
 
 std::string SkeletonThinningOp::GeneratePythonCode(const std::string& inVar, const std::string& outVar) const
 {
     std::ostringstream ss;
+    int method = _params[0].GetInt();
+    int maxIters = std::max(1, _params[1].GetInt());
     int thresh = _params[2].GetInt();
+    bool invert = (_params.size() > 3) ? _params[3].GetBool() : false;
+    std::string binFlag = invert ? "cv2.THRESH_BINARY_INV" : "cv2.THRESH_BINARY";
 
-    ss << "# 🦴 骨架提取与细化 (Skeleton Thinning)\n";
-    ss << "gray = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY) if len(" << inVar << ".shape) == 3 else " << inVar << ".copy()\n";
+    ss << "# 骨架提取与细化 (Skeleton Thinning)\n"
+       << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+       << "    gray = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY)\n"
+       << "elif len(" << inVar << ".shape) == 3:\n"
+       << "    gray = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "else:\n"
+       << "    gray = " << inVar << ".copy()\n"
+       << "if gray.dtype != np.uint8:\n"
+       << "    gray = gray.astype(np.uint8)\n";
     if (thresh == 0)
-        ss << "_, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)\n";
+    {
+        ss << "_, binary = cv2.threshold(gray, 0, 255, " << binFlag << " + cv2.THRESH_OTSU)\n";
+    }
     else
-        ss << "_, binary = cv2.threshold(gray, " << thresh << ", 255, cv2.THRESH_BINARY)\n";
-    ss << "try:\n";
-    ss << "    " << outVar << " = cv2.ximgproc.thinning(binary)\n";
-    ss << "except Exception:\n";
-    ss << "    " << outVar << " = binary\n";
+    {
+        ss << "_, binary = cv2.threshold(gray, " << thresh << ", 255, " << binFlag << ")\n";
+    }
+    if (method == 0)
+    {
+        ss << "if hasattr(cv2, 'ximgproc'):\n"
+           << "    " << outVar << " = cv2.ximgproc.thinning(binary)\n"
+           << "else:\n"
+           << "    " << outVar << " = np.zeros_like(binary)\n"
+           << "    _elem = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))\n"
+           << "    _cur = binary.copy()\n"
+           << "    for _ in range(" << maxIters << "):\n"
+           << "        _eroded = cv2.erode(_cur, _elem)\n"
+           << "        _temp = cv2.subtract(_cur, cv2.dilate(_eroded, _elem))\n"
+           << "        " << outVar << " = cv2.bitwise_or(" << outVar << ", _temp)\n"
+           << "        _cur = _eroded\n"
+           << "        if cv2.countNonZero(_cur) == 0:\n"
+           << "            break\n";
+    }
+    else
+    {
+        ss << outVar << " = np.zeros_like(binary)\n"
+           << "_elem = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))\n"
+           << "_cur = binary.copy()\n"
+           << "for _ in range(" << maxIters << "):\n"
+           << "    _eroded = cv2.erode(_cur, _elem)\n"
+           << "    _temp = cv2.subtract(_cur, cv2.dilate(_eroded, _elem))\n"
+           << "    " << outVar << " = cv2.bitwise_or(" << outVar << ", _temp)\n"
+           << "    _cur = _eroded\n"
+           << "    if cv2.countNonZero(_cur) == 0:\n"
+           << "        break\n";
+    }
     return ss.str();
 }

@@ -1,4 +1,5 @@
 #include "TransformOps.h"
+#include <algorithm>
 #include <sstream>
 
 // ---------------- ResizeOp ----------------
@@ -340,21 +341,24 @@ std::string CropRoiOp::GetPrincipleDoc() const
 
 bool CropRoiOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
-    int xR = _params[0].GetInt();
-    int yR = _params[1].GetInt();
-    int wR = _params[2].GetInt();
-    int hR = _params[3].GetInt();
+    if (input.empty())
+    {
+        errorMsg = "输入图像为空";
+        return false;
+    }
+
+    int xR = std::clamp(_params[0].GetInt(), 0, 99);
+    int yR = std::clamp(_params[1].GetInt(), 0, 99);
+    int wR = std::max(1, _params[2].GetInt());
+    int hR = std::max(1, _params[3].GetInt());
 
     int x = (input.cols * xR) / 100;
     int y = (input.rows * yR) / 100;
-    int w = (input.cols * wR) / 100;
-    int h = (input.rows * hR) / 100;
+    int w = std::max(1, (input.cols * wR) / 100);
+    int h = std::max(1, (input.rows * hR) / 100);
 
-    if (x + w > input.cols) w = input.cols - x;
-    if (y + h > input.rows) h = input.rows - y;
-
-    if (w <= 0 || h <= 0)
+    cv::Rect roi = cv::Rect(x, y, w, h) & cv::Rect(0, 0, input.cols, input.rows);
+    if (roi.width <= 0 || roi.height <= 0)
     {
         errorMsg = "裁剪区域长宽无效";
         return false;
@@ -362,7 +366,6 @@ bool CropRoiOp::Process(const cv::Mat& input, cv::Mat& output, std::string& erro
 
     try
     {
-        cv::Rect roi(x, y, w, h);
         output = input(roi).clone();
         return true;
     }
@@ -375,36 +378,38 @@ bool CropRoiOp::Process(const cv::Mat& input, cv::Mat& output, std::string& erro
 
 std::string CropRoiOp::GenerateCppCode(const std::string& inVar, const std::string& outVar) const
 {
-    int xR = _params[0].GetInt();
-    int yR = _params[1].GetInt();
-    int wR = _params[2].GetInt();
-    int hR = _params[3].GetInt();
+    int xR = std::clamp(_params[0].GetInt(), 0, 99);
+    int yR = std::clamp(_params[1].GetInt(), 0, 99);
+    int wR = std::max(1, _params[2].GetInt());
+    int hR = std::max(1, _params[3].GetInt());
 
     std::stringstream ss;
-    ss << "// ROI区域裁剪参数配置 (基于图像比例百分比计算)\n"
+    ss << "// ROI区域裁剪参数配置 (基于图像比例百分比计算，自动越界裁剪)\n"
        << "int cropX = (" << inVar << ".cols * " << xR << ") / 100;      // 起始X坐标 (" << xR << "%)\n"
        << "int cropY = (" << inVar << ".rows * " << yR << ") / 100;      // 起始Y坐标 (" << yR << "%)\n"
-       << "int cropW = (" << inVar << ".cols * " << wR << ") / 100;      // 宽度 (" << wR << "%)\n"
-       << "int cropH = (" << inVar << ".rows * " << hR << ") / 100;      // 高度 (" << hR << "%)\n"
-       << "cv::Rect roi(cropX, cropY, cropW, cropH);\n"
-       << outVar << " = " << inVar << "(roi).clone();";
+       << "int cropW = std::max(1, (" << inVar << ".cols * " << wR << ") / 100);      // 宽度 (" << wR << "%)\n"
+       << "int cropH = std::max(1, (" << inVar << ".rows * " << hR << ") / 100);      // 高度 (" << hR << "%)\n"
+       << "cv::Rect roi = cv::Rect(cropX, cropY, cropW, cropH) & cv::Rect(0, 0, " << inVar << ".cols, " << inVar << ".rows);\n"
+       << outVar << " = (roi.width > 0 && roi.height > 0) ? " << inVar << "(roi).clone() : " << inVar << ".clone();";
     return ss.str();
 }
 
 std::string CropRoiOp::GeneratePythonCode(const std::string& inVar, const std::string& outVar) const
 {
-    int xR = _params[0].GetInt();
-    int yR = _params[1].GetInt();
-    int wR = _params[2].GetInt();
-    int hR = _params[3].GetInt();
+    int xR = std::clamp(_params[0].GetInt(), 0, 99);
+    int yR = std::clamp(_params[1].GetInt(), 0, 99);
+    int wR = std::max(1, _params[2].GetInt());
+    int hR = std::max(1, _params[3].GetInt());
 
     std::stringstream ss;
     ss << "# ROI区域裁剪参数配置\n"
        << "h_orig, w_orig = " << inVar << ".shape[:2]\n"
        << "crop_x = int((w_orig * " << xR << ") / 100)       # 起始X (" << xR << "%)\n"
        << "crop_y = int((h_orig * " << yR << ") / 100)       # 起始Y (" << yR << "%)\n"
-       << "crop_w = int((w_orig * " << wR << ") / 100)       # 宽度 (" << wR << "%)\n"
-       << "crop_h = int((h_orig * " << hR << ") / 100)       # 高度 (" << hR << "%)\n"
-       << outVar << " = " << inVar << "[crop_y:crop_y+crop_h, crop_x:crop_x+crop_w].copy()";
+       << "crop_w = max(1, int((w_orig * " << wR << ") / 100))       # 宽度 (" << wR << "%)\n"
+       << "crop_h = max(1, int((h_orig * " << hR << ") / 100))       # 高度 (" << hR << "%)\n"
+       << "x2 = min(w_orig, crop_x + crop_w)\n"
+       << "y2 = min(h_orig, crop_y + crop_h)\n"
+       << outVar << " = " << inVar << "[crop_y:y2, crop_x:x2].copy()";
     return ss.str();
 }

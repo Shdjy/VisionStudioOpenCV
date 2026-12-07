@@ -108,9 +108,19 @@ std::string CornerHarrisOp::GetPrincipleDoc() const
 
 bool CornerHarrisOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
+    if (input.empty())
+    {
+        errorMsg = "输入图像为空";
+        return false;
+    }
+
     cv::Mat gray;
-    if (input.channels() > 1)
+    if (input.channels() == 4)
+    {
+        cv::cvtColor(input, gray, cv::COLOR_BGRA2GRAY);
+        cv::cvtColor(input, output, cv::COLOR_BGRA2BGR);
+    }
+    else if (input.channels() == 3)
     {
         cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
         output = input.clone();
@@ -118,12 +128,19 @@ bool CornerHarrisOp::Process(const cv::Mat& input, cv::Mat& output, std::string&
     else
     {
         gray = input.clone();
-        cv::cvtColor(input, output, cv::COLOR_GRAY2BGR);
+        if (gray.depth() != CV_8U)
+        {
+            gray.convertTo(gray, CV_8U);
+        }
+        cv::cvtColor(gray, output, cv::COLOR_GRAY2BGR);
     }
 
-    int blockSize = _params[0].GetInt();
-    int ksize = _params[1].GetInt();
-    if (ksize % 2 == 0) ksize += 1;
+    int blockSize = std::max(2, _params[0].GetInt());
+    int ksize = std::max(1, _params[1].GetInt());
+    if (ksize % 2 == 0)
+    {
+        ksize += 1;
+    }
     double k = _params[2].GetDouble();
     double threshRatio = _params[3].GetDouble();
 
@@ -156,11 +173,15 @@ bool CornerHarrisOp::Process(const cv::Mat& input, cv::Mat& output, std::string&
 
 std::string CornerHarrisOp::GenerateCppCode(const std::string& inVar, const std::string& outVar) const
 {
-    int blockSize = _params[0].GetInt();
-    int ksize = _params[1].GetInt();
-    if (ksize % 2 == 0) ksize += 1;
+    int blockSize = std::max(2, _params[0].GetInt());
+    int ksize = std::max(1, _params[1].GetInt());
+    if (ksize % 2 == 0)
+    {
+        ksize += 1;
+    }
     double k = _params[2].GetDouble();
     double threshRatio = _params[3].GetDouble();
+    std::string grayVar = outVar + "_gray";
 
     std::stringstream ss;
     ss << "// Harris角点检测参数配置\n"
@@ -168,10 +189,13 @@ std::string CornerHarrisOp::GenerateCppCode(const std::string& inVar, const std:
        << "int ksize = " << ksize << ";                // Sobel微分算子孔径\n"
        << "double k = " << k << ";                  // Harris经验常数\n"
        << "double threshRatio = " << threshRatio << ";    // 响应相对门限\n"
+       << "cv::Mat " << grayVar << ";\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGRA2GRAY); cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_BGRA2BGR); }\n"
+       << "else if (" << inVar << ".channels() == 3) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGR2GRAY); " << outVar << " = " << inVar << ".clone(); }\n"
+       << "else { " << grayVar << " = " << inVar << "; cv::cvtColor(" << grayVar << ", " << outVar << ", cv::COLOR_GRAY2BGR); }\n"
        << "cv::Mat dst_" << outVar << ", dstNorm_" << outVar << ";\n"
-       << "cv::cornerHarris(" << inVar << ", dst_" << outVar << ", blockSize, ksize, k);\n"
+       << "cv::cornerHarris(" << grayVar << ", dst_" << outVar << ", blockSize, ksize, k);\n"
        << "cv::normalize(dst_" << outVar << ", dstNorm_" << outVar << ", 0, 255, cv::NORM_MINMAX, CV_32FC1);\n"
-       << "cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_GRAY2BGR);\n"
        << "for (int r = 0; r < dstNorm_" << outVar << ".rows; ++r) {\n"
        << "    for (int c = 0; c < dstNorm_" << outVar << ".cols; ++c) {\n"
        << "        if (dstNorm_" << outVar << ".at<float>(r, c) > 255.0 * threshRatio * 10.0) {\n"
@@ -184,9 +208,12 @@ std::string CornerHarrisOp::GenerateCppCode(const std::string& inVar, const std:
 
 std::string CornerHarrisOp::GeneratePythonCode(const std::string& inVar, const std::string& outVar) const
 {
-    int blockSize = _params[0].GetInt();
-    int ksize = _params[1].GetInt();
-    if (ksize % 2 == 0) ksize += 1;
+    int blockSize = std::max(2, _params[0].GetInt());
+    int ksize = std::max(1, _params[1].GetInt());
+    if (ksize % 2 == 0)
+    {
+        ksize += 1;
+    }
     double k = _params[2].GetDouble();
     double threshRatio = _params[3].GetDouble();
 
@@ -196,11 +223,18 @@ std::string CornerHarrisOp::GeneratePythonCode(const std::string& inVar, const s
        << "ksize = " << ksize << "                 # Sobel微分算子孔径\n"
        << "k = " << k << "                     # Harris经验常数\n"
        << "thresh_ratio = " << threshRatio << "          # 响应相对门限\n"
-       << "gray = " << inVar << " if len(" << inVar << ".shape) == 2 else cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+       << "    gray = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY)\n"
+       << "    " << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2BGR)\n"
+       << "elif len(" << inVar << ".shape) == 3:\n"
+       << "    gray = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "    " << outVar << " = " << inVar << ".copy()\n"
+       << "else:\n"
+       << "    gray = " << inVar << "\n"
+       << "    " << outVar << " = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)\n"
        << "dst = cv2.cornerHarris(np.float32(gray), block_size, ksize, k)\n"
-       << "dst = cv2.dilate(dst, None)\n"
-       << outVar << " = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR) if len(" << inVar << ".shape) == 2 else " << inVar << ".copy()\n"
-       << outVar << "[dst > thresh_ratio * dst.max()] = [0, 0, 255]";
+       << "dst_norm = cv2.normalize(dst, None, 0, 255, cv2.NORM_MINMAX, cv2.CV_32FC1)\n"
+       << outVar << "[dst_norm > 255.0 * thresh_ratio * 10.0] = [0, 0, 255]";
     return ss.str();
 }
 
@@ -256,9 +290,19 @@ std::string GoodFeaturesToTrackOp::GetPrincipleDoc() const
 
 bool GoodFeaturesToTrackOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
+    if (input.empty())
+    {
+        errorMsg = "输入图像为空";
+        return false;
+    }
+
     cv::Mat gray;
-    if (input.channels() > 1)
+    if (input.channels() == 4)
+    {
+        cv::cvtColor(input, gray, cv::COLOR_BGRA2GRAY);
+        cv::cvtColor(input, output, cv::COLOR_BGRA2BGR);
+    }
+    else if (input.channels() == 3)
     {
         cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
         output = input.clone();
@@ -266,10 +310,14 @@ bool GoodFeaturesToTrackOp::Process(const cv::Mat& input, cv::Mat& output, std::
     else
     {
         gray = input.clone();
-        cv::cvtColor(input, output, cv::COLOR_GRAY2BGR);
+        if (gray.depth() != CV_8U)
+        {
+            gray.convertTo(gray, CV_8U);
+        }
+        cv::cvtColor(gray, output, cv::COLOR_GRAY2BGR);
     }
 
-    int maxCorners = _params[0].GetInt();
+    int maxCorners = std::max(1, _params[0].GetInt());
     double qualityLevel = _params[1].GetDouble();
     double minDistance = _params[2].GetDouble();
 
@@ -294,18 +342,22 @@ bool GoodFeaturesToTrackOp::Process(const cv::Mat& input, cv::Mat& output, std::
 
 std::string GoodFeaturesToTrackOp::GenerateCppCode(const std::string& inVar, const std::string& outVar) const
 {
-    int maxCorners = _params[0].GetInt();
+    int maxCorners = std::max(1, _params[0].GetInt());
     double qualityLevel = _params[1].GetDouble();
     double minDistance = _params[2].GetDouble();
+    std::string grayVar = outVar + "_gray";
 
     std::stringstream ss;
     ss << "// Shi-Tomasi优质角点检测参数配置\n"
        << "int maxCorners = " << maxCorners << ";            // 最大角点数量\n"
        << "double qualityLevel = " << qualityLevel << ";      // 质量水平门限\n"
        << "double minDistance = " << minDistance << ";        // 角点最小物理间距\n"
+       << "cv::Mat " << grayVar << ";\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGRA2GRAY); cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_BGRA2BGR); }\n"
+       << "else if (" << inVar << ".channels() == 3) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGR2GRAY); " << outVar << " = " << inVar << ".clone(); }\n"
+       << "else { " << grayVar << " = " << inVar << "; cv::cvtColor(" << grayVar << ", " << outVar << ", cv::COLOR_GRAY2BGR); }\n"
        << "std::vector<cv::Point2f> corners;\n"
-       << "cv::goodFeaturesToTrack(" << inVar << ", corners, maxCorners, qualityLevel, minDistance);\n"
-       << "cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_GRAY2BGR);\n"
+       << "cv::goodFeaturesToTrack(" << grayVar << ", corners, maxCorners, qualityLevel, minDistance);\n"
        << "for (const auto& pt : corners) {\n"
        << "    cv::circle(" << outVar << ", pt, 4, cv::Scalar(0, 255, 0), -1);\n"
        << "    cv::circle(" << outVar << ", pt, 6, cv::Scalar(0, 0, 255), 1);\n"
@@ -315,7 +367,7 @@ std::string GoodFeaturesToTrackOp::GenerateCppCode(const std::string& inVar, con
 
 std::string GoodFeaturesToTrackOp::GeneratePythonCode(const std::string& inVar, const std::string& outVar) const
 {
-    int maxCorners = _params[0].GetInt();
+    int maxCorners = std::max(1, _params[0].GetInt());
     double qualityLevel = _params[1].GetDouble();
     double minDistance = _params[2].GetDouble();
 
@@ -324,14 +376,21 @@ std::string GoodFeaturesToTrackOp::GeneratePythonCode(const std::string& inVar, 
        << "max_corners = " << maxCorners << "             # 最大角点数量\n"
        << "quality_level = " << qualityLevel << "           # 质量水平门限\n"
        << "min_distance = " << minDistance << "            # 角点最小物理间距\n"
-       << "gray = " << inVar << " if len(" << inVar << ".shape) == 2 else cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+       << "    gray = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY)\n"
+       << "    " << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2BGR)\n"
+       << "elif len(" << inVar << ".shape) == 3:\n"
+       << "    gray = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "    " << outVar << " = " << inVar << ".copy()\n"
+       << "else:\n"
+       << "    gray = " << inVar << "\n"
+       << "    " << outVar << " = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)\n"
        << "corners = cv2.goodFeaturesToTrack(gray, max_corners, quality_level, min_distance)\n"
-       << outVar << " = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR) if len(" << inVar << ".shape) == 2 else " << inVar << ".copy()\n"
        << "if corners is not None:\n"
-       << "    for pt in np.int0(corners):\n"
+       << "    for pt in corners.astype(np.int32):\n"
        << "        x, y = pt.ravel()\n"
-       << "        cv2.circle(" << outVar << ", (x, y), 4, (0, 255, 0), -1)\n"
-       << "        cv2.circle(" << outVar << ", (x, y), 6, (0, 0, 255), 1)";
+       << "        cv2.circle(" << outVar << ", (int(x), int(y)), 4, (0, 255, 0), -1)\n"
+       << "        cv2.circle(" << outVar << ", (int(x), int(y)), 6, (0, 0, 255), 1)";
     return ss.str();
 }
 

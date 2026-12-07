@@ -5,6 +5,7 @@
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QFontMetrics>
 #include <QGraphicsEllipseItem>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsSimpleTextItem>
@@ -17,17 +18,79 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <set>
 
 namespace
 {
+/**
+ * @brief 在移除节点前解析删除后的回退选中节点（优先直接上游输入节点，其次最后保留节点）
+ */
+QString FindFallbackNodeAfterRemoval(const FlowGraph& graph, const std::vector<std::string>& removedNodeIds)
+{
+    if (removedNodeIds.empty())
+    {
+        return "";
+    }
+
+    std::set<std::string> removedSet(removedNodeIds.begin(), removedNodeIds.end());
+
+    // 1. 优先选中连向被删节点 "in" 端口的存活上游节点
+    for (const auto& edge : graph.GetEdges())
+    {
+        if (removedSet.count(edge.TargetNodeId) > 0 &&
+            removedSet.count(edge.SourceNodeId) == 0 &&
+            edge.TargetPort == "in")
+        {
+            return QString::fromStdString(edge.SourceNodeId);
+        }
+    }
+
+    // 2. 其次选中任意连向被删节点的存活上游节点
+    for (const auto& edge : graph.GetEdges())
+    {
+        if (removedSet.count(edge.TargetNodeId) > 0 &&
+            removedSet.count(edge.SourceNodeId) == 0)
+        {
+            return QString::fromStdString(edge.SourceNodeId);
+        }
+    }
+
+    // 3. 若无直接上游连接，回退至当前保留的最后一个节点
+    const auto& nodes = graph.GetNodes();
+    for (auto it = nodes.rbegin(); it != nodes.rend(); ++it)
+    {
+        if (*it && removedSet.count((*it)->Id) == 0)
+        {
+            return QString::fromStdString((*it)->Id);
+        }
+    }
+
+    return "";
+}
+
 constexpr double kNodeWidth = 216.0;
 constexpr double kHeaderHeight = 32.0;
 constexpr double kPortRowHeight = 22.0;
 constexpr double kPortRadius = 5.5;
+constexpr double kVertPortSlotWidth = 48.0;
+constexpr double kVertHeaderHeight = 26.0;
+constexpr double kVertNodeHeight = 96.0;
+
+double ComputeNodeCardWidth(const IFlowNode* node, FlowOrientation orientation)
+{
+    if (!node || orientation == FlowOrientation::Horizontal)
+    {
+        return kNodeWidth;
+    }
+
+    int maxPorts = std::max<int>(1, static_cast<int>(std::max(node->GetInputPorts().size(), node->GetOutputPorts().size())));
+    return std::max(kNodeWidth, maxPorts * kVertPortSlotWidth);
+}
 
 QColor GetCategoryHeaderColor(OpCategory cat)
 {
@@ -132,11 +195,13 @@ public:
     QString EdgeId;
     FlowPortItem* SrcPort = nullptr;
     FlowPortItem* DstPort = nullptr;
+    FlowOrientation Orientation = FlowOrientation::Horizontal;
 
-    FlowEdgeItem(const QString& edgeId, FlowPortItem* src, FlowPortItem* dst)
+    FlowEdgeItem(const QString& edgeId, FlowPortItem* src, FlowPortItem* dst, FlowOrientation orientation)
         : EdgeId(edgeId)
         , SrcPort(src)
         , DstPort(dst)
+        , Orientation(orientation)
     {
         setFlags(QGraphicsItem::ItemIsSelectable);
         setZValue(1);
@@ -151,10 +216,18 @@ public:
         }
         QPointF p1 = SrcPort->scenePos();
         QPointF p2 = DstPort->scenePos();
-        double dx = std::max(50.0, std::abs(p2.x() - p1.x()) * 0.55);
 
         QPainterPath path(p1);
-        path.cubicTo(p1 + QPointF(dx, 0), p2 - QPointF(dx, 0), p2);
+        if (Orientation == FlowOrientation::Vertical)
+        {
+            double dy = std::max(45.0, std::abs(p2.y() - p1.y()) * 0.55);
+            path.cubicTo(p1 + QPointF(0.0, dy), p2 - QPointF(0.0, dy), p2);
+        }
+        else
+        {
+            double dx = std::max(50.0, std::abs(p2.x() - p1.x()) * 0.55);
+            path.cubicTo(p1 + QPointF(dx, 0.0), p2 - QPointF(dx, 0.0), p2);
+        }
         setPath(path);
 
         QColor wireColor(QString::fromStdString(PortDataTypeToColorHex(SrcPort->DataType)));
@@ -179,6 +252,7 @@ public:
     FlowNodeItem(
         const FlowGraphNode* gNode,
         bool isSelectedNode,
+        FlowOrientation orientation,
         std::function<void(const QString&, const QPointF&)> onMoved,
         std::function<void(const QString&)> onSelected)
         : NodeId(QString::fromStdString(gNode->Id))
@@ -187,11 +261,17 @@ public:
     {
         const auto inPorts = gNode->Node->GetInputPorts();
         const auto outPorts = gNode->Node->GetOutputPorts();
-        int rows = std::max<int>(1, static_cast<int>(std::max(inPorts.size(), outPorts.size())));
-        double bodyHeight = rows * kPortRowHeight + 24.0;
-        double totalHeight = kHeaderHeight + bodyHeight;
+        const bool isVertical = (orientation == FlowOrientation::Vertical);
+        const double nodeWidth = ComputeNodeCardWidth(gNode->Node.get(), orientation);
+        const double headerHeight = isVertical ? kVertHeaderHeight : kHeaderHeight;
+        double totalHeight = kVertNodeHeight;
+        if (!isVertical)
+        {
+            int rows = std::max<int>(1, static_cast<int>(std::max(inPorts.size(), outPorts.size())));
+            totalHeight = kHeaderHeight + rows * kPortRowHeight + 24.0;
+        }
 
-        setRect(0.0, 0.0, kNodeWidth, totalHeight);
+        setRect(0.0, 0.0, nodeWidth, totalHeight);
         setPos(gNode->Position);
         setFlags(QGraphicsItem::ItemIsMovable | QGraphicsItem::ItemIsSelectable | QGraphicsItem::ItemSendsGeometryChanges);
         setZValue(3);
@@ -201,23 +281,22 @@ public:
         setBrush(QBrush(gNode->Enabled ? QColor(37, 40, 46) : QColor(45, 45, 48, 190)));
 
         // 标题栏
-        auto* headerRect = new QGraphicsRectItem(0.0, 0.0, kNodeWidth, kHeaderHeight, this);
+        auto* headerRect = new QGraphicsRectItem(0.0, 0.0, nodeWidth, headerHeight, this);
         headerRect->setBrush(QBrush(GetCategoryHeaderColor(gNode->Node->GetCategory())));
         headerRect->setPen(Qt::NoPen);
 
         QString title = gNode->CustomLabel.empty()
                             ? QString::fromStdString(gNode->Node->GetDisplayName())
                             : QString::fromStdString(gNode->CustomLabel);
-        if (title.length() > 22)
-        {
-            title = title.left(20) + "...";
-        }
+        QFont titleFont("Microsoft YaHei UI", 8, QFont::Bold);
+        QFontMetrics titleFm(titleFont);
+        title = titleFm.elidedText(title, Qt::ElideRight, static_cast<int>(nodeWidth - 16.0));
         auto* titleText = new QGraphicsSimpleTextItem(title, this);
         titleText->setBrush(QBrush(QColor(245, 247, 250)));
-        titleText->setFont(QFont("Microsoft YaHei UI", 8, QFont::Bold));
-        titleText->setPos(8.0, 7.0);
+        titleText->setFont(titleFont);
+        titleText->setPos(8.0, isVertical ? 6.0 : 7.0);
 
-        // 底部状态与耗时栏
+        // 状态与耗时栏
         QString badge = VerdictBadgeText(gNode->LastOutput.Verdict, gNode->Enabled);
         QString statusStr = QString("%1  %2 ms")
                                 .arg(badge.isEmpty() ? "就绪" : badge)
@@ -228,34 +307,74 @@ public:
                              : (gNode->LastOutput.Verdict == NodeVerdictStatus::Pass ? QColor(129, 230, 134) : QColor(175, 185, 195));
         statusText->setBrush(QBrush(stColor));
         statusText->setFont(QFont("Consolas", 8));
-        statusText->setPos(8.0, totalHeight - 19.0);
+        statusText->setPos(8.0, isVertical ? 50.0 : (totalHeight - 19.0));
 
-        // 端口创建
-        for (size_t i = 0; i < inPorts.size(); ++i)
+        // 端口创建：纵向流（上输入/下输出）与横向流（左输入/右输出）
+        if (isVertical)
         {
-            double py = kHeaderHeight + 12.0 + i * kPortRowHeight;
-            auto* portItem = new FlowPortItem(NodeId, inPorts[i], false, this);
-            portItem->setPos(0.0, py);
-            InputPortItems[QString::fromStdString(inPorts[i].Name)] = portItem;
+            auto createVerticalPorts = [&](const std::vector<PortDescriptor>& ports, bool isOutput) {
+                const size_t count = ports.size();
+                if (count == 0)
+                {
+                    return;
+                }
+                const QFont portFont("Microsoft YaHei UI", 7);
+                const QFontMetrics portFm(portFont);
+                const double slotW = std::max(36.0, nodeWidth / static_cast<double>(count) - 4.0);
+                const double portY = isOutput ? totalHeight : 0.0;
+                const double lblY = isOutput ? (totalHeight - 25.0) : 30.0;
+                auto& targetMap = isOutput ? OutputPortItems : InputPortItems;
 
-            auto* lbl = new QGraphicsSimpleTextItem(QString::fromStdString(inPorts[i].DisplayName), this);
-            lbl->setBrush(QBrush(QColor(200, 206, 214)));
-            lbl->setFont(QFont("Microsoft YaHei UI", 7));
-            lbl->setPos(10.0, py - 7.0);
+                for (size_t i = 0; i < count; ++i)
+                {
+                    double portX = nodeWidth * static_cast<double>(i + 1) / static_cast<double>(count + 1);
+                    auto* portItem = new FlowPortItem(NodeId, ports[i], isOutput, this);
+                    portItem->setPos(portX, portY);
+                    targetMap[QString::fromStdString(ports[i].Name)] = portItem;
+
+                    QString elided = portFm.elidedText(QString::fromStdString(ports[i].DisplayName),
+                                                       Qt::ElideRight,
+                                                       static_cast<int>(slotW));
+                    auto* lbl = new QGraphicsSimpleTextItem(elided, this);
+                    lbl->setBrush(QBrush(QColor(200, 206, 214)));
+                    lbl->setFont(portFont);
+                    double textW = lbl->boundingRect().width();
+                    double lblX = std::clamp(portX - textW * 0.5, 4.0, nodeWidth - textW - 4.0);
+                    lbl->setPos(lblX, lblY);
+                }
+            };
+
+            createVerticalPorts(inPorts, false);
+            createVerticalPorts(outPorts, true);
         }
-
-        for (size_t i = 0; i < outPorts.size(); ++i)
+        else
         {
-            double py = kHeaderHeight + 12.0 + i * kPortRowHeight;
-            auto* portItem = new FlowPortItem(NodeId, outPorts[i], true, this);
-            portItem->setPos(kNodeWidth, py);
-            OutputPortItems[QString::fromStdString(outPorts[i].Name)] = portItem;
+            for (size_t i = 0; i < inPorts.size(); ++i)
+            {
+                double py = kHeaderHeight + 12.0 + i * kPortRowHeight;
+                auto* portItem = new FlowPortItem(NodeId, inPorts[i], false, this);
+                portItem->setPos(0.0, py);
+                InputPortItems[QString::fromStdString(inPorts[i].Name)] = portItem;
 
-            auto* lbl = new QGraphicsSimpleTextItem(QString::fromStdString(outPorts[i].DisplayName), this);
-            lbl->setBrush(QBrush(QColor(200, 206, 214)));
-            lbl->setFont(QFont("Microsoft YaHei UI", 7));
-            double textW = lbl->boundingRect().width();
-            lbl->setPos(kNodeWidth - textW - 10.0, py - 7.0);
+                auto* lbl = new QGraphicsSimpleTextItem(QString::fromStdString(inPorts[i].DisplayName), this);
+                lbl->setBrush(QBrush(QColor(200, 206, 214)));
+                lbl->setFont(QFont("Microsoft YaHei UI", 7));
+                lbl->setPos(10.0, py - 7.0);
+            }
+
+            for (size_t i = 0; i < outPorts.size(); ++i)
+            {
+                double py = kHeaderHeight + 12.0 + i * kPortRowHeight;
+                auto* portItem = new FlowPortItem(NodeId, outPorts[i], true, this);
+                portItem->setPos(nodeWidth, py);
+                OutputPortItems[QString::fromStdString(outPorts[i].Name)] = portItem;
+
+                auto* lbl = new QGraphicsSimpleTextItem(QString::fromStdString(outPorts[i].DisplayName), this);
+                lbl->setBrush(QBrush(QColor(200, 206, 214)));
+                lbl->setFont(QFont("Microsoft YaHei UI", 7));
+                double textW = lbl->boundingRect().width();
+                lbl->setPos(nodeWidth - textW - 10.0, py - 7.0);
+            }
         }
     }
 
@@ -291,42 +410,69 @@ FlowGraphWidget::FlowGraphWidget(QWidget* parent)
 
 void FlowGraphWidget::InitUi()
 {
+    setMinimumWidth(0);
+    setMaximumWidth(QWIDGETSIZE_MAX);
+
     auto* mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(4, 3, 4, 3);
     mainLayout->setSpacing(3);
 
-    // 顶部操作工具栏 + 提示条合并同行节省垂直空间
+    // 顶部操作工具栏 + 提示条合并同行节省垂直空间（tip 不限制最小宽度，防止阻碍右侧图像放大）
     auto* toolLayout = new QHBoxLayout();
     toolLayout->setSpacing(4);
 
     auto* btnRun = new QPushButton("▶ 运行流程", this);
     btnRun->setToolTip("执行整张 DAG 算法流程图 (F5)");
-    btnRun->setStyleSheet("background-color: #2e7d32; color: white; font-weight: bold; padding: 3px 10px;");
+    btnRun->setStyleSheet("background-color: #2e7d32; color: white; font-weight: bold; padding: 3px 9px;");
     connect(btnRun, &QPushButton::clicked, this, &FlowGraphWidget::RunFlowRequested);
 
     auto* btnLayout = new QPushButton("⚡ 自动排版", this);
-    btnLayout->setToolTip("按拓扑层次自动整理节点坐标");
+    btnLayout->setToolTip("按当前流向和拓扑层次自动整理节点坐标");
+    btnLayout->setStyleSheet("padding: 3px 8px;");
     connect(btnLayout, &QPushButton::clicked, this, &FlowGraphWidget::OnAutoLayoutClicked);
 
-    auto* btnDemo = new QPushButton("📌 标准定位质检模板", this);
+    _comboOrientation = new QComboBox(this);
+    _comboOrientation->addItem("↔ 水平流程", static_cast<int>(FlowOrientation::Horizontal));
+    _comboOrientation->addItem("↕ 纵向流程", static_cast<int>(FlowOrientation::Vertical));
+    _comboOrientation->setToolTip("切换流程图延伸方向（↔ 水平从左到右 / ↕ 纵向从上到下）");
+    connect(_comboOrientation, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (!_graph || idx < 0)
+        {
+            return;
+        }
+        FlowOrientation target = static_cast<FlowOrientation>(_comboOrientation->itemData(idx).toInt());
+        if (_graph->GetOrientation() != target)
+        {
+            _graph->SetOrientation(target, true);
+            emit GraphModified();
+        }
+    });
+
+    auto* btnDemo = new QPushButton("📌 标准模板", this);
     btnDemo->setToolTip("一键构建类 VisionMaster 标准流程：图像源 → 模板定位 → 识别ROI检测 → 终审 OK/NG");
+    btnDemo->setStyleSheet("padding: 3px 8px;");
     connect(btnDemo, &QPushButton::clicked, this, &FlowGraphWidget::LoadStandardVisionMasterDemo);
 
     auto* btnDel = new QPushButton("删除", this);
     btnDel->setToolTip("删除当前选中的节点或连线 (Delete)");
+    btnDel->setStyleSheet("padding: 3px 8px;");
     connect(btnDel, &QPushButton::clicked, this, &FlowGraphWidget::OnDeleteSelectedClicked);
 
     auto* btnClear = new QPushButton("清空", this);
     btnClear->setToolTip("清空当前流程图全部节点与连线");
+    btnClear->setStyleSheet("padding: 3px 8px;");
     connect(btnClear, &QPushButton::clicked, this, &FlowGraphWidget::OnClearClicked);
 
     auto* tip = new QLabel("💡 双击算子自动连上一节点 | 拖拽添加需手动连线（支持双向拖端口）| 右键/双击调参", this);
     tip->setStyleSheet("color: #9aa5b1; font-size: 11px;");
+    tip->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    tip->setMinimumWidth(0);
 
     toolLayout->addWidget(btnRun);
     toolLayout->addWidget(btnLayout);
+    toolLayout->addWidget(_comboOrientation);
     toolLayout->addWidget(btnDemo);
-    toolLayout->addSpacing(8);
+    toolLayout->addSpacing(6);
     toolLayout->addWidget(tip, 1);
     toolLayout->addWidget(btnDel);
     toolLayout->addWidget(btnClear);
@@ -398,6 +544,17 @@ void FlowGraphWidget::RebuildScene()
         return;
     }
 
+    const FlowOrientation orient = _graph->GetOrientation();
+    if (_comboOrientation)
+    {
+        QSignalBlocker blocker(_comboOrientation);
+        int idx = _comboOrientation->findData(static_cast<int>(orient));
+        if (idx >= 0)
+        {
+            _comboOrientation->setCurrentIndex(idx);
+        }
+    }
+
     for (const auto& gn : _graph->GetNodes())
     {
         if (!gn || !gn->Node)
@@ -408,6 +565,7 @@ void FlowGraphWidget::RebuildScene()
         auto* item = new FlowNodeItem(
             gn.get(),
             isSel,
+            orient,
             [this](const QString& nId, const QPointF& pos) {
                 HandleNodeMoved(nId, pos);
             },
@@ -433,7 +591,7 @@ void FlowGraphWidget::RebuildScene()
         {
             continue;
         }
-        auto* edgeItem = new FlowEdgeItem(QString::fromStdString(edge.Id), srcPort, dstPort);
+        auto* edgeItem = new FlowEdgeItem(QString::fromStdString(edge.Id), srcPort, dstPort, orient);
         _scene->addItem(edgeItem);
         _edgeItems.push_back(edgeItem);
     }
@@ -592,12 +750,14 @@ QString FlowGraphWidget::AddNodeWithAutoConnect(const QString& typeName)
         return "";
     }
 
+    const FlowOrientation orient = _graph->GetOrientation();
     if (_graph->GetNodeCount() == 0 && typeName != "ImageSource")
     {
         auto srcNode = FlowNodeRegistry::Instance().Create("ImageSource");
         if (srcNode)
         {
-            std::string srcId = _graph->AddNode(std::move(srcNode), QPointF(40.0, 90.0));
+            const QPointF firstPos = (orient == FlowOrientation::Vertical) ? QPointF(80.0, 40.0) : QPointF(40.0, 90.0);
+            std::string srcId = _graph->AddNode(std::move(srcNode), firstPos);
             _selectedNodeId = QString::fromStdString(srcId);
         }
     }
@@ -613,13 +773,15 @@ QString FlowGraphWidget::AddNodeWithAutoConnect(const QString& typeName)
         posAnchor = _graph->GetNodes().back().get();
     }
 
-    QPointF newPos(40.0, 90.0);
+    QPointF newPos = (orient == FlowOrientation::Vertical) ? QPointF(80.0, 40.0) : QPointF(40.0, 90.0);
     if (posAnchor)
     {
-        newPos = posAnchor->Position + QPointF(265.0, 0.0);
+        newPos = (orient == FlowOrientation::Vertical)
+                     ? (posAnchor->Position + QPointF(0.0, 148.0))
+                     : (posAnchor->Position + QPointF(265.0, 0.0));
     }
 
-    // 避免与现有节点重叠，若发生位置冲突则自动下移一行
+    // 避免与现有节点重叠：水平流程向下方错行，纵向流程向右侧分栏
     const auto& existingNodes = _graph->GetNodes();
     bool hasCollision = true;
     int guard = 0;
@@ -628,10 +790,17 @@ QString FlowGraphWidget::AddNodeWithAutoConnect(const QString& typeName)
         hasCollision = false;
         for (const auto& n : existingNodes)
         {
-            if (n && std::abs(n->Position.x() - newPos.x()) < 200.0 &&
-                std::abs(n->Position.y() - newPos.y()) < 95.0)
+            if (n && std::abs(n->Position.x() - newPos.x()) < 220.0 &&
+                std::abs(n->Position.y() - newPos.y()) < 105.0)
             {
-                newPos.ry() += 115.0;
+                if (orient == FlowOrientation::Vertical)
+                {
+                    newPos.rx() += 300.0;
+                }
+                else
+                {
+                    newPos.ry() += 115.0;
+                }
                 hasCollision = true;
                 break;
             }
@@ -672,7 +841,8 @@ QString FlowGraphWidget::AddNodeAtPosition(const QString& typeName, const QPoint
     }
 
     // 拖拽添加仅将新节点放置于目标坐标，不自动连线，交由用户手动连接端口
-    QPointF nodeTopLeft(std::max(10.0, scenePos.x() - kNodeWidth * 0.5), std::max(10.0, scenePos.y() - 25.0));
+    const double cardW = ComputeNodeCardWidth(node.get(), _graph->GetOrientation());
+    QPointF nodeTopLeft(std::max(10.0, scenePos.x() - cardW * 0.5), std::max(10.0, scenePos.y() - 25.0));
     std::string newId = _graph->AddNode(std::move(node), nodeTopLeft);
 
     QString qNewId = QString::fromStdString(newId);
@@ -881,15 +1051,31 @@ bool FlowGraphWidget::eventFilter(QObject* watched, QEvent* event)
             auto* me = static_cast<QMouseEvent*>(event);
             QPointF p1 = _wireStartPort->scenePos();
             QPointF p2 = _view->mapToScene(me->pos());
-            double dx = std::max(40.0, std::abs(p2.x() - p1.x()) * 0.55);
+            const FlowOrientation orient = _graph ? _graph->GetOrientation() : FlowOrientation::Horizontal;
             QPainterPath path(p1);
-            if (_wireStartPort->IsOutput)
+            if (orient == FlowOrientation::Vertical)
             {
-                path.cubicTo(p1 + QPointF(dx, 0), p2 - QPointF(dx, 0), p2);
+                double dy = std::max(40.0, std::abs(p2.y() - p1.y()) * 0.55);
+                if (_wireStartPort->IsOutput)
+                {
+                    path.cubicTo(p1 + QPointF(0.0, dy), p2 - QPointF(0.0, dy), p2);
+                }
+                else
+                {
+                    path.cubicTo(p1 - QPointF(0.0, dy), p2 + QPointF(0.0, dy), p2);
+                }
             }
             else
             {
-                path.cubicTo(p1 - QPointF(dx, 0), p2 + QPointF(dx, 0), p2);
+                double dx = std::max(40.0, std::abs(p2.x() - p1.x()) * 0.55);
+                if (_wireStartPort->IsOutput)
+                {
+                    path.cubicTo(p1 + QPointF(dx, 0), p2 - QPointF(dx, 0), p2);
+                }
+                else
+                {
+                    path.cubicTo(p1 - QPointF(dx, 0), p2 + QPointF(dx, 0), p2);
+                }
             }
             _tempWireItem->setPath(path);
             return true;
@@ -956,13 +1142,15 @@ void FlowGraphWidget::ShowNodeContextMenu(const QString& nodeId, const QPoint& g
     }
     else if (chosen == actDelete)
     {
-        _graph->RemoveNode(nodeId.toStdString());
+        const QString fallbackId = FindFallbackNodeAfterRemoval(*_graph, { nodeId.toStdString() });
         if (_selectedNodeId == nodeId)
         {
-            _selectedNodeId.clear();
-            emit NodeSelected("");
+            _selectedNodeId = fallbackId;
         }
+        _graph->RemoveNode(nodeId.toStdString());
+        SelectNode(_selectedNodeId);
         emit GraphModified();
+        emit RunFlowRequested();
     }
 }
 
@@ -981,42 +1169,75 @@ void FlowGraphWidget::OnDeleteSelectedClicked()
         return;
     }
 
-    bool removedAny = false;
+    std::vector<std::string> nodeIdsToRemove;
+    std::vector<std::string> edgeIdsToRemove;
     for (auto* item : _scene->selectedItems())
     {
         if (auto* edgeItem = dynamic_cast<FlowEdgeItem*>(item))
         {
-            if (_graph->RemoveEdge(edgeItem->EdgeId.toStdString()))
-            {
-                removedAny = true;
-            }
+            edgeIdsToRemove.push_back(edgeItem->EdgeId.toStdString());
         }
         else if (auto* nodeItem = dynamic_cast<FlowNodeItem*>(item))
         {
-            if (_graph->RemoveNode(nodeItem->NodeId.toStdString()))
-            {
-                if (_selectedNodeId == nodeItem->NodeId)
-                {
-                    _selectedNodeId.clear();
-                }
-                removedAny = true;
-            }
+            nodeIdsToRemove.push_back(nodeItem->NodeId.toStdString());
         }
     }
 
-    if (!removedAny && !_selectedNodeId.isEmpty())
+    if (nodeIdsToRemove.empty() && edgeIdsToRemove.empty() && !_selectedNodeId.isEmpty())
     {
-        if (_graph->RemoveNode(_selectedNodeId.toStdString()))
+        nodeIdsToRemove.push_back(_selectedNodeId.toStdString());
+    }
+
+    if (nodeIdsToRemove.empty() && edgeIdsToRemove.empty())
+    {
+        return;
+    }
+
+    bool selectionRemoved = false;
+    QString fallbackId = _selectedNodeId;
+    if (!nodeIdsToRemove.empty())
+    {
+        for (const auto& id : nodeIdsToRemove)
         {
-            _selectedNodeId.clear();
+            if (id == _selectedNodeId.toStdString())
+            {
+                selectionRemoved = true;
+                break;
+            }
+        }
+        if (selectionRemoved)
+        {
+            fallbackId = FindFallbackNodeAfterRemoval(*_graph, nodeIdsToRemove);
+        }
+    }
+
+    bool removedAny = false;
+    for (const auto& edgeId : edgeIdsToRemove)
+    {
+        if (_graph->RemoveEdge(edgeId))
+        {
+            removedAny = true;
+        }
+    }
+
+    if (selectionRemoved)
+    {
+        _selectedNodeId = fallbackId;
+    }
+
+    for (const auto& nodeId : nodeIdsToRemove)
+    {
+        if (_graph->RemoveNode(nodeId))
+        {
             removedAny = true;
         }
     }
 
     if (removedAny)
     {
-        emit NodeSelected(_selectedNodeId);
+        SelectNode(_selectedNodeId);
         emit GraphModified();
+        emit RunFlowRequested();
     }
 }
 
@@ -1032,6 +1253,7 @@ void FlowGraphWidget::OnClearClicked()
         _graph->Clear();
         emit NodeSelected("");
         emit GraphModified();
+        emit RunFlowRequested();
     }
 }
 
@@ -1121,8 +1343,16 @@ void FlowGraphWidget::LoadStandardVisionMasterDemo()
     _graph->AddEdge(idBlob, "detections", idVerdict, "detections", err);
     _graph->AddEdge(idDef, "detections", idVerdict, "detections", err);
 
+    if (_graph->GetOrientation() == FlowOrientation::Vertical)
+    {
+        _graph->AutoLayout();
+        _view->centerOn(340.0, 320.0);
+    }
+    else
+    {
+        _view->centerOn(480.0, 150.0);
+    }
     SelectNode(QString::fromStdString(idVerdict));
-    _view->centerOn(480.0, 150.0);
     Logger::Info("FlowGraphWidget", "已加载标准 VisionMaster 定位+多ROI质检演示流程图");
     emit GraphModified();
     emit RunFlowRequested();

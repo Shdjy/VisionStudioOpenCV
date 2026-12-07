@@ -11,6 +11,15 @@
 #include <vector>
 
 /**
+ * @brief 流程图排布与流向方向
+ */
+enum class FlowOrientation
+{
+    Horizontal = 0, // 从左到右水平扩展（默认，左输入右输出）
+    Vertical = 1    // 从上到下纵向扩展（上输入下输出）
+};
+
+/**
  * @brief 流程图有向连接边数据结构
  */
 struct FlowEdge
@@ -137,6 +146,19 @@ public:
     void Clear();
     void AutoLayout();
 
+    /**
+     * @brief 获取当前流程图排布方向
+     * @return FlowOrientation 枚举值（水平或纵向）
+     */
+    FlowOrientation GetOrientation() const { return _orientation; }
+
+    /**
+     * @brief 设置流程图排布方向并按需自动重排节点位置
+     * @param orientation 目标流向（Horizontal 水平 / Vertical 纵向）
+     * @param relayout 是否触发一次拓扑自动排版
+     */
+    void SetOrientation(FlowOrientation orientation, bool relayout = true);
+
     // --- 调度与执行 ---
     void MarkDirtyFrom(const std::string& nodeId);
     void MarkAllDirty();
@@ -183,6 +205,7 @@ private:
     std::vector<FlowEdge> _edges;
     int _nextNodeSeq = 1;
     int _nextEdgeSeq = 1;
+    FlowOrientation _orientation = FlowOrientation::Horizontal;
     FlowExecutionSummary _lastSummary;
 
     std::string AllocateNodeId();

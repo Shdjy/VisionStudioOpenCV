@@ -1,7 +1,7 @@
-﻿# VisionStudio OpenCV - 一键免安装绿色便携包打包脚本 (PowerShell)
+﻿# VisionStudio - 一键免安装绿色便携包打包脚本 (PowerShell)
 [CmdletBinding()]
 param(
-    [string]$TargetExe = "VisionStudio_OpenCV.exe"
+    [string]$TargetExe = "VisionStudio.exe"
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,7 +46,7 @@ function Assert-RequiredFile
 }
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "   VisionStudio OpenCV - 免安装便携包一键打包工具" -ForegroundColor Yellow
+Write-Host "   VisionStudio - 免安装便携包一键打包工具" -ForegroundColor Yellow
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 try
@@ -78,7 +78,7 @@ catch
 
 $Timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $DistRoot = Join-Path $ScriptDir "_dist_portable"
-$PackageName = "VisionStudio_OpenCV_Portable"
+$PackageName = "VisionStudio_Portable"
 $DistDir = Join-Path $DistRoot $PackageName
 $ZipOutputName = "${PackageName}_${Timestamp}.zip"
 $ZipOutputPath = Join-Path $ScriptDir $ZipOutputName
@@ -122,7 +122,7 @@ try
     # 创建免安装运行说明文档
     $readmeContent = @"
 ========================================================================
- VisionStudio OpenCV - 现代化工业机器视觉仿真与算子开发工作台
+ VisionStudio - 现代化工业机器视觉仿真与算子开发工作台
 ========================================================================
 
 【免安装绿色便携版使用指南】
@@ -132,7 +132,7 @@ try
    - 本版本为免安装绿色便携版，已自包含所有 Qt6 与 OpenCV 运行时库，无需额外配置环境变量或安装 Qt。
 
 2. 快速启动：
-   - 双击直接运行 【VisionStudio_OpenCV.exe】 即可启动软件。
+   - 双击直接运行 【VisionStudio.exe】 即可启动软件。
 
 3. 包含功能：
    - 60 个通用 OpenCV 算子（颜色空间、滤波降噪、自适应阈值、形态学、轮廓分析、霍夫检测、特征匹配、图像增强等）

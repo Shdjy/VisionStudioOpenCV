@@ -151,7 +151,7 @@ PixelProbeInfo MatUtils::GetPixelInfo(const cv::Mat& mat, int x, int y)
     info.Depth = mat.depth();
 
     std::stringstream ss;
-    ss << "坐标: (" << x << ", " << y << ") | ";
+    ss << "坐标:(" << std::setw(4) << x << "," << std::setw(4) << y << ") | ";
 
     if (mat.channels() == 1)
     {
@@ -168,7 +168,7 @@ PixelProbeInfo MatUtils::GetPixelInfo(const cv::Mat& mat, int x, int y)
         info.R = val;
         info.G = val;
         info.B = val;
-        ss << "灰度: " << static_cast<int>(val);
+        ss << "灰度:" << std::setw(3) << static_cast<int>(val);
     }
     else if (mat.channels() == 3)
     {
@@ -187,8 +187,8 @@ PixelProbeInfo MatUtils::GetPixelInfo(const cv::Mat& mat, int x, int y)
         info.S = static_cast<int>(hsv[1] / 255.0 * 100); // 0-100%
         info.V = static_cast<int>(hsv[2] / 255.0 * 100); // 0-100%
 
-        ss << "RGB: (" << info.R << ", " << info.G << ", " << info.B << ")"
-           << " | HSV: (" << info.H << "°, " << info.S << "%, " << info.V << "%)";
+        ss << "RGB:(" << std::setw(3) << info.R << "," << std::setw(3) << info.G << "," << std::setw(3) << info.B << ")"
+           << " | HSV:(" << std::setw(3) << info.H << "°," << std::setw(3) << info.S << "%," << std::setw(3) << info.V << "%)";
     }
     else if (mat.channels() == 4)
     {
@@ -196,7 +196,8 @@ PixelProbeInfo MatUtils::GetPixelInfo(const cv::Mat& mat, int x, int y)
         info.B = bgra[0];
         info.G = bgra[1];
         info.R = bgra[2];
-        ss << "RGBA: (" << info.R << ", " << info.G << ", " << info.B << ", " << static_cast<int>(bgra[3]) << ")";
+        ss << "RGBA:(" << std::setw(3) << info.R << "," << std::setw(3) << info.G << "," << std::setw(3) << info.B
+           << "," << std::setw(3) << static_cast<int>(bgra[3]) << ")";
     }
 
     info.FormattedText = ss.str();

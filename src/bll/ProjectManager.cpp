@@ -40,7 +40,7 @@ bool ProjectManager::SaveProject(
 {
     QJsonObject rootObj;
     rootObj["version"] = ProjectVersionV2;
-    rootObj["appName"] = "VisionStudio OpenCV";
+    rootObj["appName"] = "VisionStudio";
 
     QJsonArray branchesArray;
     int branchCount = pipeline.GetBranchCount();
@@ -341,7 +341,7 @@ bool ProjectManager::SaveProject(
 {
     QJsonObject rootObj;
     rootObj["version"] = ProjectVersionV3;
-    rootObj["appName"] = "VisionStudio OpenCV";
+    rootObj["appName"] = "VisionStudio";
     rootObj["flowGraph"] = flowGraph.ToJson();
 
     if (taskManager)

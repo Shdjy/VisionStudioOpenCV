@@ -2,6 +2,7 @@
 #include "FlowNodeAdapter.h"
 #include "operators/RoiFixtureOps.h"
 #include "operators/VisionInspectionOps.h"
+#include "operators/FindLineCaliperOp.h"
 #include "operators/LogicJudgmentOps.h"
 #include <algorithm>
 #include <sstream>
@@ -18,6 +19,7 @@ void FlowNodeRegistry::RegisterAllBuiltinNodes()
     RegisterNative<BlobInspectionFlowNode>();
     RegisterNative<SurfaceDefectFlowNode>();
     RegisterNative<CaliperMeasureFlowNode>();
+    RegisterNative<FindLineCaliperFlowNode>();
 
     RegisterNative<ThresholdCompareFlowNode>();
     RegisterNative<LogicGateFlowNode>();

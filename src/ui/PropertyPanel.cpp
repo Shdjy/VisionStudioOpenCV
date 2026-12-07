@@ -386,25 +386,29 @@ void PropertyPanel::BuildRoiAndTeachSection(FlowGraphNode* gNode)
         cbRole->addItem("屏蔽 ROI", static_cast<int>(RoiRole::ExcludeMask));
         cbRole->addItem("测量 ROI", static_cast<int>(RoiRole::Measurement));
 
-        if (fNode->GetTypeName() == "TemplateLocate" || fNode->GetTypeName() == "CircleLocate")
-        {
-            cbRole->setCurrentIndex(0);
-        }
-        else if (fNode->GetTypeName() == "CaliperMeasure")
-        {
-            cbRole->setCurrentIndex(3);
-        }
-        else
-        {
-            cbRole->setCurrentIndex(1);
-        }
-
         auto* cbShape = new QComboBox(roiBox);
         cbShape->addItem("矩形", static_cast<int>(RoiShapeType::Rectangle));
         cbShape->addItem("旋转矩形", static_cast<int>(RoiShapeType::RotatedRect));
         cbShape->addItem("圆形", static_cast<int>(RoiShapeType::Circle));
         cbShape->addItem("圆环", static_cast<int>(RoiShapeType::Ring));
         cbShape->addItem("多边形", static_cast<int>(RoiShapeType::Polygon));
+
+        if (fNode->GetTypeName() == "TemplateLocate" || fNode->GetTypeName() == "CircleLocate")
+        {
+            cbRole->setCurrentIndex(0);
+        }
+        else if (fNode->GetTypeName() == "CaliperMeasure" || fNode->GetTypeName() == "FindLineCaliper")
+        {
+            cbRole->setCurrentIndex(3);
+            if (fNode->GetTypeName() == "FindLineCaliper")
+            {
+                cbShape->setCurrentIndex(1); // 找线卡尺默认推荐旋转矩形以支持主图角度拖拽
+            }
+        }
+        else
+        {
+            cbRole->setCurrentIndex(1);
+        }
 
         auto* btnDraw = new QPushButton("✏️ 主图绘制", roiBox);
         btnDraw->setStyleSheet("background-color: #00796b; color: white; font-weight: bold;");

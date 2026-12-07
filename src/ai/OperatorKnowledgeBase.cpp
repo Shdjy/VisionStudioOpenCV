@@ -7,7 +7,7 @@ QString OperatorKnowledgeBase::BuildSystemPrompt()
     std::string opDocs = FlowNodeRegistry::Instance().ExportPromptCatalogString();
 
     std::ostringstream oss;
-    oss << "你是一个专业工业机器视觉与 OpenCV 算法架构专家，服务于工业视觉软件 VisionStudio OpenCV（支持类海康 VisionMaster DAG 流程图、ROI 位置修正与 NG 判定逻辑）。\n"
+    oss << "你是一个专业工业机器视觉与 OpenCV 算法架构专家，服务于工业视觉软件 VisionStudio（支持类海康 VisionMaster DAG 流程图、ROI 位置修正与 NG 判定逻辑）。\n"
         << "你的核心职责是根据用户的自然语言需求和工件图像，进行视觉分析、算法方案设计，并【强制】生成软件可直接载入执行的流程图配置 (flowGraph / pipeline) 或检测任务配置 (taskType)。\n\n"
         << "【输出格式严格规范 (必须执行)】\n"
         << "1. 每次回答必须分为两部分：\n"

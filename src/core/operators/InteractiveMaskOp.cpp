@@ -367,6 +367,7 @@ std::string InteractiveMaskOp::GenerateCppCode(const std::string& inVar, const s
     int ry = _params[4].GetInt();
     int rw = _params[5].GetInt();
     int rh = _params[6].GetInt();
+    int threshVal = _params[7].GetInt();
     int polySides = (_params.size() > 9) ? _params[9].GetInt() : 6;
     int innerRatio = (_params.size() > 10) ? _params[10].GetInt() : 50;
     int angle = (_params.size() > 11) ? _params[11].GetInt() : 0;
@@ -376,17 +377,17 @@ std::string InteractiveMaskOp::GenerateCppCode(const std::string& inVar, const s
        << "cv::Mat mask = cv::Mat::zeros(" << inVar << ".size(), CV_8UC1);\n";
     if (shape == 0)
     {
-        ss << "cv::Rect roi(" << rx << ", " << ry << ", " << rw << ", " << rh << ");\n"
-           << "mask(roi).setTo(255);\n";
+        ss << "cv::Rect roi = cv::Rect(" << rx << ", " << ry << ", " << rw << ", " << rh << ") & cv::Rect(0, 0, mask.cols, mask.rows);\n"
+           << "if (roi.width > 0 && roi.height > 0) { mask(roi).setTo(255); }\n";
     }
     else if (shape == 1)
     {
-        ss << "cv::ellipse(mask, cv::Point(" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), cv::Size(" << (rw / 2) << ", " << (rh / 2) << "), " << angle << ", 0, 360, cv::Scalar(255), -1);\n";
+        ss << "cv::ellipse(mask, cv::Point(" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), cv::Size(std::max(1, " << (rw / 2) << "), std::max(1, " << (rh / 2) << ")), " << angle << ", 0, 360, cv::Scalar(255), -1);\n";
     }
     else if (shape == 2)
     {
-        ss << "cv::ellipse(mask, cv::Point(" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), cv::Size(" << (rw / 2) << ", " << (rh / 2) << "), " << angle << ", 0, 360, cv::Scalar(255), -1);\n"
-           << "cv::ellipse(mask, cv::Point(" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), cv::Size(" << ((rw / 2) * innerRatio / 100) << ", " << ((rh / 2) * innerRatio / 100) << "), " << angle << ", 0, 360, cv::Scalar(0), -1);\n";
+        ss << "cv::ellipse(mask, cv::Point(" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), cv::Size(std::max(2, " << (rw / 2) << "), std::max(2, " << (rh / 2) << ")), " << angle << ", 0, 360, cv::Scalar(255), -1);\n"
+           << "cv::ellipse(mask, cv::Point(" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), cv::Size(std::max(1, " << ((rw / 2) * innerRatio / 100) << "), std::max(1, " << ((rh / 2) * innerRatio / 100) << ")), " << angle << ", 0, 360, cv::Scalar(0), -1);\n";
     }
     else if (shape == 3)
     {
@@ -410,14 +411,27 @@ std::string InteractiveMaskOp::GenerateCppCode(const std::string& inVar, const s
     }
     else
     {
-        ss << "cv::Mat gray_" << inVar << "; cv::cvtColor(" << inVar << ", gray_" << inVar << ", cv::COLOR_BGR2GRAY);\n"
-           << "cv::threshold(gray_" << inVar << ", mask, 128, 255, cv::THRESH_BINARY);\n";
+        ss << "cv::Mat gray_" << outVar << ";\n"
+           << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", gray_" << outVar << ", cv::COLOR_BGRA2GRAY); }\n"
+           << "else if (" << inVar << ".channels() == 3) { cv::cvtColor(" << inVar << ", gray_" << outVar << ", cv::COLOR_BGR2GRAY); }\n"
+           << "else { gray_" << outVar << " = " << inVar << "; }\n"
+           << "cv::threshold(gray_" << outVar << ", mask, " << threshVal << ", 255, cv::THRESH_BINARY);\n";
     }
 
-    if (action == 0)
+    if (action == 7)
     {
-        ss << outVar << " = cv::Mat::zeros(" << inVar << ".size(), " << inVar << ".type());\n"
-           << inVar << ".copyTo(" << outVar << ", mask); // 仅提取ROI";
+        ss << "cv::cvtColor(mask, " << outVar << ", cv::COLOR_GRAY2BGR);";
+    }
+    else if (action == 1)
+    {
+        ss << outVar << " = cv::Mat(" << inVar << ".size(), " << inVar << ".type(), cv::Scalar::all(255));\n"
+           << inVar << ".copyTo(" << outVar << ", mask);";
+    }
+    else if (action == 2)
+    {
+        ss << "cv::Mat invMask; cv::bitwise_not(mask, invMask);\n"
+           << outVar << " = cv::Mat::zeros(" << inVar << ".size(), " << inVar << ".type());\n"
+           << inVar << ".copyTo(" << outVar << ", invMask);";
     }
     else if (action == 3)
     {
@@ -425,10 +439,32 @@ std::string InteractiveMaskOp::GenerateCppCode(const std::string& inVar, const s
            << outVar << " = " << inVar << ".clone();\n"
            << "localBlurred.copyTo(" << outVar << ", mask); // 局部高斯滤波";
     }
+    else if (action == 4)
+    {
+        ss << "cv::Mat blurred, localSharpened;\n"
+           << "cv::GaussianBlur(" << inVar << ", blurred, cv::Size(0, 0), 3.0);\n"
+           << "cv::addWeighted(" << inVar << ", 2.0, blurred, -1.0, 0, localSharpened);\n"
+           << outVar << " = " << inVar << ".clone();\n"
+           << "localSharpened.copyTo(" << outVar << ", mask);";
+    }
+    else if (action == 5)
+    {
+        ss << "cv::Mat localEnhanced;\n"
+           << inVar << ".convertTo(localEnhanced, -1, 1.5, 20);\n"
+           << outVar << " = " << inVar << ".clone();\n"
+           << "localEnhanced.copyTo(" << outVar << ", mask);";
+    }
+    else if (action == 6)
+    {
+        ss << "cv::Mat redColor(" << inVar << ".size(), " << inVar << ".type(), cv::Scalar(0, 0, 255));\n"
+           << "cv::Mat redOverlay; cv::addWeighted(" << inVar << ", 0.6, redColor, 0.4, 0, redOverlay);\n"
+           << outVar << " = " << inVar << ".clone();\n"
+           << "redOverlay.copyTo(" << outVar << ", mask);";
+    }
     else
     {
-        ss << outVar << " = " << inVar << ".clone();\n"
-           << inVar << ".copyTo(" << outVar << ", mask);";
+        ss << outVar << " = cv::Mat::zeros(" << inVar << ".size(), " << inVar << ".type());\n"
+           << inVar << ".copyTo(" << outVar << ", mask); // 仅提取ROI";
     }
     return ss.str();
 }
@@ -436,29 +472,35 @@ std::string InteractiveMaskOp::GenerateCppCode(const std::string& inVar, const s
 std::string InteractiveMaskOp::GeneratePythonCode(const std::string& inVar, const std::string& outVar) const
 {
     int shape = _params[0].GetInt();
+    int action = _params[2].GetInt();
     int rx = _params[3].GetInt();
     int ry = _params[4].GetInt();
     int rw = _params[5].GetInt();
     int rh = _params[6].GetInt();
+    int threshVal = _params[7].GetInt();
     int polySides = (_params.size() > 9) ? _params[9].GetInt() : 6;
     int innerRatio = (_params.size() > 10) ? _params[10].GetInt() : 50;
     int angle = (_params.size() > 11) ? _params[11].GetInt() : 0;
 
     std::stringstream ss;
     ss << "# 交互式掩码创建与局部作用运算\n"
-       << "mask = np.zeros(" << inVar << ".shape[:2], dtype=np.uint8)\n";
+       << "h_m, w_m = " << inVar << ".shape[:2]\n"
+       << "mask = np.zeros((h_m, w_m), dtype=np.uint8)\n";
     if (shape == 0)
     {
-        ss << "mask[" << ry << ":" << (ry + rh) << ", " << rx << ":" << (rx + rw) << "] = 255\n";
+        ss << "x1, y1 = max(0, " << rx << "), max(0, " << ry << ")\n"
+           << "x2, y2 = min(w_m, " << (rx + rw) << "), min(h_m, " << (ry + rh) << ")\n"
+           << "if x2 > x1 and y2 > y1:\n"
+           << "    mask[y1:y2, x1:x2] = 255\n";
     }
     else if (shape == 1)
     {
-        ss << "cv2.ellipse(mask, (" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), (" << (rw / 2) << ", " << (rh / 2) << "), " << angle << ", 0, 360, 255, -1)\n";
+        ss << "cv2.ellipse(mask, (" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), (max(1, " << (rw / 2) << "), max(1, " << (rh / 2) << ")), " << angle << ", 0, 360, 255, -1)\n";
     }
     else if (shape == 2)
     {
-        ss << "cv2.ellipse(mask, (" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), (" << (rw / 2) << ", " << (rh / 2) << "), " << angle << ", 0, 360, 255, -1)\n"
-           << "cv2.ellipse(mask, (" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), (" << ((rw / 2) * innerRatio / 100) << ", " << ((rh / 2) * innerRatio / 100) << "), " << angle << ", 0, 360, 0, -1)\n";
+        ss << "cv2.ellipse(mask, (" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), (max(2, " << (rw / 2) << "), max(2, " << (rh / 2) << ")), " << angle << ", 0, 360, 255, -1)\n"
+           << "cv2.ellipse(mask, (" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), (max(1, " << ((rw / 2) * innerRatio / 100) << "), max(1, " << ((rh / 2) * innerRatio / 100) << ")), " << angle << ", 0, 360, 0, -1)\n";
     }
     else if (shape == 3)
     {
@@ -468,11 +510,62 @@ std::string InteractiveMaskOp::GeneratePythonCode(const std::string& inVar, cons
            << "    poly_pts.append([" << (rx + rw / 2) << " + " << (rw / 2) << " * np.cos(th), " << (ry + rh / 2) << " + " << (rh / 2) << " * np.sin(th)])\n"
            << "cv2.fillPoly(mask, [np.array(poly_pts, dtype=np.int32)], 255)\n";
     }
+    else if (shape == 4)
+    {
+        ss << "box_pts = cv2.boxPoints(((" << (rx + rw / 2.0) << ", " << (ry + rh / 2.0) << "), (" << rw << ", " << rh << "), " << angle << "))\n"
+           << "cv2.fillPoly(mask, [box_pts.astype(np.int32)], 255)\n";
+    }
     else
     {
-        ss << "cv2.ellipse(mask, (" << (rx + rw / 2) << ", " << (ry + rh / 2) << "), (" << (rw / 2) << ", " << (rh / 2) << "), " << angle << ", 0, 360, 255, -1)\n";
+        ss << "gray_m = " << inVar << " if len(" << inVar << ".shape) == 2 else cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+           << "_, mask = cv2.threshold(gray_m, " << threshVal << ", 255, cv2.THRESH_BINARY)\n";
     }
-    ss << outVar << " = np.zeros_like(" << inVar << ")\n"
-       << outVar << " = cv2.bitwise_and(" << inVar << ", " << inVar << ", mask=mask)";
+
+    if (action == 7)
+    {
+        ss << outVar << " = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)";
+    }
+    else if (action == 1)
+    {
+        ss << outVar << " = np.full_like(" << inVar << ", 255)\n"
+           << outVar << "[mask > 0] = " << inVar << "[mask > 0]";
+    }
+    else if (action == 2)
+    {
+        ss << outVar << " = np.zeros_like(" << inVar << ")\n"
+           << outVar << "[mask == 0] = " << inVar << "[mask == 0]";
+    }
+    else if (action == 3)
+    {
+        ss << "_blurred = cv2.GaussianBlur(" << inVar << ", (21, 21), 5.0)\n"
+           << outVar << " = " << inVar << ".copy()\n"
+           << outVar << "[mask > 0] = _blurred[mask > 0]";
+    }
+    else if (action == 4)
+    {
+        ss << "_blurred = cv2.GaussianBlur(" << inVar << ", (0, 0), 3.0)\n"
+           << "_sharp = cv2.addWeighted(" << inVar << ", 2.0, _blurred, -1.0, 0)\n"
+           << outVar << " = " << inVar << ".copy()\n"
+           << outVar << "[mask > 0] = _sharp[mask > 0]";
+    }
+    else if (action == 5)
+    {
+        ss << "_enh = cv2.convertScaleAbs(" << inVar << ", alpha=1.5, beta=20)\n"
+           << outVar << " = " << inVar << ".copy()\n"
+           << outVar << "[mask > 0] = _enh[mask > 0]";
+    }
+    else if (action == 6)
+    {
+        ss << "_red = np.zeros_like(" << inVar << ")\n"
+           << "if len(_red.shape) == 3: _red[:, :, 2] = 255\n"
+           << "_overlay = cv2.addWeighted(" << inVar << ", 0.6, _red, 0.4, 0)\n"
+           << outVar << " = " << inVar << ".copy()\n"
+           << outVar << "[mask > 0] = _overlay[mask > 0]";
+    }
+    else
+    {
+        ss << outVar << " = np.zeros_like(" << inVar << ")\n"
+           << outVar << "[mask > 0] = " << inVar << "[mask > 0]";
+    }
     return ss.str();
 }

@@ -951,40 +951,57 @@ std::string MomentsHuOp::GenerateCppCode(const std::string& inVar, const std::st
 {
     std::ostringstream stream;
     stream << "cv::Mat momentsGray, momentsBinary;\n"
-           << "if (" << inVar << ".channels() == 1) momentsGray = " << inVar << "; else cv::cvtColor(" << inVar << ", momentsGray, cv::COLOR_BGR2GRAY);\n"
+           << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", momentsGray, cv::COLOR_BGRA2GRAY); cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_BGRA2BGR); }\n"
+           << "else if (" << inVar << ".channels() == 3) { cv::cvtColor(" << inVar << ", momentsGray, cv::COLOR_BGR2GRAY); " << outVar << " = " << inVar << ".clone(); }\n"
+           << "else { momentsGray = " << inVar << "; cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_GRAY2BGR); }\n"
            << "cv::threshold(momentsGray, momentsBinary, " << _params[0].GetInt() << ", 255, "
            << (_params[1].GetBool() ? "cv::THRESH_BINARY_INV" : "cv::THRESH_BINARY")
            << (_params[0].GetInt() == 0 ? " | cv::THRESH_OTSU" : "") << ");\n"
            << "std::vector<std::vector<cv::Point>> momentContours; cv::findContours(momentsBinary, momentContours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);\n"
-           << "auto largestMomentContour = std::max_element(momentContours.begin(), momentContours.end(), [](const auto& a, const auto& b) { return cv::contourArea(a) < cv::contourArea(b); });\n"
-           << "cv::Moments imageMoments = cv::moments(*largestMomentContour); double huMoments[7]; cv::HuMoments(imageMoments, huMoments);\n"
-           << "cv::Point2d momentCenter(imageMoments.m10 / imageMoments.m00, imageMoments.m01 / imageMoments.m00);\n"
-           << "if (" << inVar << ".channels() == 1) cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_GRAY2BGR); else " << outVar << " = " << inVar << ".clone();\n";
+           << "if (!momentContours.empty())\n"
+           << "{\n"
+           << "    auto largestMomentContour = std::max_element(momentContours.begin(), momentContours.end(), [](const auto& a, const auto& b) { return cv::contourArea(a) < cv::contourArea(b); });\n"
+           << "    cv::Moments imageMoments = cv::moments(*largestMomentContour);\n"
+           << "    if (imageMoments.m00 > 1e-6)\n"
+           << "    {\n"
+           << "        double huMoments[7]; cv::HuMoments(imageMoments, huMoments);\n"
+           << "        cv::Point2d momentCenter(imageMoments.m10 / imageMoments.m00, imageMoments.m01 / imageMoments.m00);\n";
     if (_params[2].GetBool())
     {
-        stream << "cv::drawContours(" << outVar << ", momentContours, (int)std::distance(momentContours.begin(), largestMomentContour), cv::Scalar(0,255,0), 2);\n"
-               << "cv::drawMarker(" << outVar << ", momentCenter, cv::Scalar(0,0,255), cv::MARKER_CROSS, 16, 2);";
+        stream << "        cv::drawContours(" << outVar << ", momentContours, (int)std::distance(momentContours.begin(), largestMomentContour), cv::Scalar(0,255,0), 2);\n"
+               << "        cv::drawMarker(" << outVar << ", momentCenter, cv::Scalar(0,0,255), cv::MARKER_CROSS, 16, 2);\n";
     }
+    stream << "    }\n"
+           << "}";
     return stream.str();
 }
 
 std::string MomentsHuOp::GeneratePythonCode(const std::string& inVar, const std::string& outVar) const
 {
     std::ostringstream stream;
-    stream << "moments_gray = " << inVar << " if len(" << inVar << ".shape) == 2 else cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+    stream << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+           << "    moments_gray = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY)\n"
+           << "    " << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2BGR)\n"
+           << "elif len(" << inVar << ".shape) == 3:\n"
+           << "    moments_gray = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+           << "    " << outVar << " = " << inVar << ".copy()\n"
+           << "else:\n"
+           << "    moments_gray = " << inVar << "\n"
+           << "    " << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_GRAY2BGR)\n"
            << "_, moments_binary = cv2.threshold(moments_gray, " << _params[0].GetInt() << ", 255, "
            << (_params[1].GetBool() ? "cv2.THRESH_BINARY_INV" : "cv2.THRESH_BINARY")
            << (_params[0].GetInt() == 0 ? " | cv2.THRESH_OTSU" : "") << ")\n"
            << "moment_contours, _ = cv2.findContours(moments_binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)\n"
-           << "largest_moment_contour = max(moment_contours, key=cv2.contourArea)\n"
-           << "image_moments = cv2.moments(largest_moment_contour)\n"
-           << "hu_moments = cv2.HuMoments(image_moments).flatten()\n"
-           << "moment_center = (int(image_moments['m10'] / image_moments['m00']), int(image_moments['m01'] / image_moments['m00']))\n"
-           << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_GRAY2BGR) if len(" << inVar << ".shape) == 2 else " << inVar << ".copy()\n";
+           << "if moment_contours:\n"
+           << "    largest_moment_contour = max(moment_contours, key=cv2.contourArea)\n"
+           << "    image_moments = cv2.moments(largest_moment_contour)\n"
+           << "    if image_moments['m00'] > 1e-6:\n"
+           << "        hu_moments = cv2.HuMoments(image_moments).flatten()\n"
+           << "        moment_center = (int(image_moments['m10'] / image_moments['m00']), int(image_moments['m01'] / image_moments['m00']))\n";
     if (_params[2].GetBool())
     {
-        stream << "cv2.drawContours(" << outVar << ", [largest_moment_contour], -1, (0,255,0), 2)\n"
-               << "cv2.drawMarker(" << outVar << ", moment_center, (0,0,255), cv2.MARKER_CROSS, 16, 2)";
+        stream << "        cv2.drawContours(" << outVar << ", [largest_moment_contour], -1, (0,255,0), 2)\n"
+               << "        cv2.drawMarker(" << outVar << ", moment_center, (0,0,255), cv2.MARKER_CROSS, 16, 2)\n";
     }
     return stream.str();
 }

@@ -6,7 +6,7 @@ std::string CppCodeGenerator::Generate(const PipelineManager& pipeline, const st
     std::stringstream ss;
     ss << "/**\n"
        << " * ============================================================================\n"
-       << " * 由 VisionStudio OpenCV 自动生成的 C++ 机器视觉处理流水线代码\n"
+       << " * 由 VisionStudio 自动生成的 C++ 机器视觉处理流水线代码\n"
        << " * 环境依赖: OpenCV 4.x / 3.x, C++11 及以上\n"
        << " * ============================================================================\n"
        << " */\n\n"
@@ -115,7 +115,7 @@ std::string CppCodeGenerator::GenerateFlow(const FlowGraph& flowGraph, const std
 {
     std::stringstream ss;
     ss << "/**\n"
-       << " * 由 VisionStudio OpenCV 自动生成的 DAG 流程图 C++ 代码\n"
+       << " * 由 VisionStudio 自动生成的 DAG 流程图 C++ 代码\n"
        << " */\n\n"
        << "#include <opencv2/opencv.hpp>\n"
        << "#include <iostream>\n"

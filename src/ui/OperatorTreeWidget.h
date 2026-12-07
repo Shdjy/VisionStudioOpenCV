@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QPoint>
+#include <QSize>
 #include <QTreeWidgetItem>
 #include <QWidget>
 #include "../core/FlowNodeRegistry.h"
@@ -17,6 +18,9 @@ public:
     explicit OperatorTreeWidget(QWidget* parent = nullptr);
     ~OperatorTreeWidget() override;
 
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+    int GetRecommendedWidth() const;
     void PopulateOperators();
 
 signals:
@@ -29,10 +33,11 @@ protected:
 private slots:
     void OnSearchTextChanged(const QString& text);
     void OnItemDoubleClicked(QTreeWidgetItem* item, int column);
-    void OnAddButtonClicked();
 
 private:
     Ui::OperatorTreeWidget* ui;
     QPoint _dragStartPos;
+    int _recommendedWidth = 220;
     void BuildCategoryTree(const std::vector<FlowNodeMeta>& ops);
+    void UpdateRecommendedWidth();
 };

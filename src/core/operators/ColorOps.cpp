@@ -204,57 +204,83 @@ bool ChannelSplitOp::Process(const cv::Mat& input, cv::Mat& output, std::string&
         return false;
     }
 
-    if (input.channels() == 1)
-    {
-        output = input.clone();
-        return true;
-    }
-
     int choice = _params[0].GetInt();
     bool doNorm = _params[1].GetBool();
 
-    cv::Mat converted;
-    int chIdx = 0;
+    try
+    {
+        if (input.channels() == 1)
+        {
+            if (doNorm)
+            {
+                cv::normalize(input, output, 0, 255, cv::NORM_MINMAX);
+            }
+            else
+            {
+                output = input.clone();
+            }
+            return true;
+        }
 
-    if (choice >= 0 && choice <= 2) // BGR
-    {
-        converted = input;
-        chIdx = choice;
-    }
-    else if (choice >= 3 && choice <= 5) // HSV
-    {
-        cv::cvtColor(input, converted, cv::COLOR_BGR2HSV);
-        chIdx = choice - 3;
-    }
-    else if (choice >= 6 && choice <= 8) // YCrCb
-    {
-        cv::cvtColor(input, converted, cv::COLOR_BGR2YCrCb);
-        chIdx = choice - 6;
-    }
-    else if (choice >= 9 && choice <= 11) // Lab
-    {
-        cv::cvtColor(input, converted, cv::COLOR_BGR2Lab);
-        chIdx = choice - 9;
-    }
+        cv::Mat bgr = input;
+        if (input.channels() == 4)
+        {
+            cv::cvtColor(input, bgr, cv::COLOR_BGRA2BGR);
+        }
 
-    std::vector<cv::Mat> channels;
-    cv::split(converted, channels);
+        cv::Mat converted;
+        int chIdx = 0;
 
-    if (chIdx < 0 || chIdx >= static_cast<int>(channels.size()))
+        if (choice >= 0 && choice <= 2) // BGR
+        {
+            converted = bgr;
+            chIdx = choice;
+        }
+        else if (choice >= 3 && choice <= 5) // HSV
+        {
+            cv::cvtColor(bgr, converted, cv::COLOR_BGR2HSV);
+            chIdx = choice - 3;
+        }
+        else if (choice >= 6 && choice <= 8) // YCrCb
+        {
+            cv::cvtColor(bgr, converted, cv::COLOR_BGR2YCrCb);
+            chIdx = choice - 6;
+        }
+        else if (choice >= 9 && choice <= 11) // Lab
+        {
+            cv::cvtColor(bgr, converted, cv::COLOR_BGR2Lab);
+            chIdx = choice - 9;
+        }
+        else
+        {
+            converted = bgr;
+            chIdx = 0;
+        }
+
+        std::vector<cv::Mat> channels;
+        cv::split(converted, channels);
+
+        if (chIdx < 0 || chIdx >= static_cast<int>(channels.size()))
+        {
+            errorMsg = "通道索引超出范围";
+            return false;
+        }
+
+        if (doNorm)
+        {
+            cv::normalize(channels[chIdx], output, 0, 255, cv::NORM_MINMAX);
+        }
+        else
+        {
+            output = channels[chIdx];
+        }
+        return true;
+    }
+    catch (const cv::Exception& e)
     {
-        errorMsg = "通道索引超出范围";
+        errorMsg = e.what();
         return false;
     }
-
-    if (doNorm)
-    {
-        cv::normalize(channels[chIdx], output, 0, 255, cv::NORM_MINMAX);
-    }
-    else
-    {
-        output = channels[chIdx];
-    }
-    return true;
 }
 
 std::string ChannelSplitOp::GenerateCppCode(const std::string& inVar, const std::string& outVar) const

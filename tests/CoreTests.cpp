@@ -283,6 +283,36 @@ void TestMatUtilsColorIntegrity()
     Require(cv::norm(bgrMat, roundTrip, cv::NORM_INF) == 0.0, "QImageToMat round-trip introduced pixel differences");
 }
 
+void TestPixelProbeFormatting()
+{
+    cv::Mat bgr(260, 260, CV_8UC3, cv::Scalar(7, 6, 5));
+    bgr.at<cv::Vec3b>(200, 120) = cv::Vec3b(255, 255, 255);
+
+    PixelProbeInfo pSmall = MatUtils::GetPixelInfo(bgr, 4, 5);
+    PixelProbeInfo pLarge = MatUtils::GetPixelInfo(bgr, 120, 200);
+    Require(pSmall.FormattedText.find("探针") == std::string::npos, "pixel text should not contain 探针");
+    Require(pLarge.FormattedText.find("探针") == std::string::npos, "pixel text should not contain 探针");
+    Require(pSmall.FormattedText.size() == pLarge.FormattedText.size(),
+            "3-channel pixel probe text length varied across 1-digit and 3-digit coordinates/values");
+
+    cv::Mat gray(260, 260, CV_8UC1, cv::Scalar(5));
+    gray.at<uint8_t>(200, 120) = 250;
+    PixelProbeInfo gSmall = MatUtils::GetPixelInfo(gray, 4, 5);
+    PixelProbeInfo gLarge = MatUtils::GetPixelInfo(gray, 120, 200);
+    Require(gSmall.FormattedText.size() == gLarge.FormattedText.size(),
+            "1-channel pixel probe text length varied across coordinates/values");
+
+    cv::Mat bgra(260, 260, CV_8UC4, cv::Scalar(7, 6, 5, 9));
+    bgra.at<cv::Vec4b>(200, 120) = cv::Vec4b(255, 255, 255, 255);
+    PixelProbeInfo aSmall = MatUtils::GetPixelInfo(bgra, 4, 5);
+    PixelProbeInfo aLarge = MatUtils::GetPixelInfo(bgra, 120, 200);
+    Require(aSmall.FormattedText.size() == aLarge.FormattedText.size(),
+            "4-channel pixel probe text length varied across coordinates/values");
+
+    PixelProbeInfo oob = MatUtils::GetPixelInfo(bgr, -1, 0);
+    Require(oob.FormattedText == "位置超出图像范围", "unexpected out-of-bounds pixel probe text");
+}
+
 void TestContourVisibilityAndCanvasMode()
 {
     std::string error;
@@ -1151,6 +1181,412 @@ void TestRoiInverseTransformAndOverlay()
     Require(!canvas.empty() && canvas.cols == 500 && canvas.rows == 400,
             "DrawRoiOverlay failed on UTF-8 Chinese ROI name");
 }
+
+void TestMorphologyPolarityAndOperatorFixes()
+{
+    auto& registry = OpRegistry::Instance();
+
+    // 1. Morphology: 亮前景/暗前景极性 + HITMISS 多通道安全 + 代码生成
+    cv::Mat whiteObj = cv::Mat::zeros(60, 60, CV_8UC1);
+    cv::rectangle(whiteObj, cv::Rect(25, 25, 10, 10), cv::Scalar(255), -1);
+    const int whitePixelsBase = cv::countNonZero(whiteObj);
+
+    auto dilateBright = registry.Create("Dilate");
+    Require(dilateBright != nullptr, "Dilate should be registered");
+    dilateBright->SetParameter("shape", 0);
+    dilateBright->SetParameter("ksize", 5);
+    dilateBright->SetParameter("iterations", 1);
+    dilateBright->SetParameter("polarity", 0);
+    cv::Mat dilBrightOut;
+    std::string errMsg;
+    Require(dilateBright->Process(whiteObj, dilBrightOut, errMsg), "Bright Dilate failed: " + errMsg);
+    Require(cv::countNonZero(dilBrightOut) > whitePixelsBase, "Bright Dilate should expand white object");
+
+    auto erodeBright = registry.Create("Erode");
+    Require(erodeBright != nullptr, "Erode should be registered");
+    erodeBright->SetParameter("shape", 0);
+    erodeBright->SetParameter("ksize", 5);
+    erodeBright->SetParameter("iterations", 1);
+    erodeBright->SetParameter("polarity", 0);
+    cv::Mat erodeBrightOut;
+    Require(erodeBright->Process(whiteObj, erodeBrightOut, errMsg), "Bright Erode failed: " + errMsg);
+    Require(cv::countNonZero(erodeBrightOut) < whitePixelsBase, "Bright Erode should shrink white object");
+
+    // 暗前景目标 (白色背景 255，黑色目标 0)
+    cv::Mat darkObj(60, 60, CV_8UC1, cv::Scalar(255));
+    cv::rectangle(darkObj, cv::Rect(25, 25, 10, 10), cv::Scalar(0), -1);
+    const int darkPixelsBase = 60 * 60 - cv::countNonZero(darkObj);
+
+    auto dilateDark = registry.Create("Dilate");
+    dilateDark->SetParameter("ksize", 5);
+    dilateDark->SetParameter("polarity", 1);
+    cv::Mat dilDarkOut;
+    Require(dilateDark->Process(darkObj, dilDarkOut, errMsg), "Dark Dilate failed: " + errMsg);
+    const int darkPixelsAfterDilate = 60 * 60 - cv::countNonZero(dilDarkOut);
+    Require(darkPixelsAfterDilate > darkPixelsBase, "Dark-polarity Dilate should expand dark object");
+    Require(dilateDark->GenerateCppCode("src", "dst").find("cv::erode") != std::string::npos,
+            "Dark-polarity Dilate C++ codegen should emit dual cv::erode");
+    Require(dilateDark->GeneratePythonCode("src", "dst").find("cv2.erode") != std::string::npos,
+            "Dark-polarity Dilate Python codegen should emit dual cv2.erode");
+
+    auto erodeDark = registry.Create("Erode");
+    erodeDark->SetParameter("ksize", 5);
+    erodeDark->SetParameter("polarity", 1);
+    cv::Mat erodeDarkOut;
+    Require(erodeDark->Process(darkObj, erodeDarkOut, errMsg), "Dark Erode failed: " + errMsg);
+    const int darkPixelsAfterErode = 60 * 60 - cv::countNonZero(erodeDarkOut);
+    Require(darkPixelsAfterErode < darkPixelsBase, "Dark-polarity Erode should shrink dark object");
+
+    // 暗前景开运算去除孤立黑噪点
+    cv::Mat darkObjWithNoise = darkObj.clone();
+    darkObjWithNoise.at<uchar>(5, 5) = 0;
+    auto morphDarkOpen = registry.Create("MorphologyEx");
+    Require(morphDarkOpen != nullptr, "MorphologyEx should be registered");
+    morphDarkOpen->SetParameter("op", 0); // Open
+    morphDarkOpen->SetParameter("ksize", 3);
+    morphDarkOpen->SetParameter("polarity", 1);
+    cv::Mat morphDarkOpenOut;
+    Require(morphDarkOpen->Process(darkObjWithNoise, morphDarkOpenOut, errMsg),
+            "Dark MorphologyEx Open failed: " + errMsg);
+    Require(morphDarkOpenOut.at<uchar>(5, 5) == 255, "Dark-polarity Open should remove isolated dark noise pixel");
+
+    // HITMISS 对 3 通道图像不应抛出 CV_8UC1 异常
+    cv::Mat bgrBinary(40, 40, CV_8UC3, cv::Scalar(0, 0, 0));
+    cv::rectangle(bgrBinary, cv::Rect(12, 12, 16, 16), cv::Scalar(255, 255, 255), -1);
+    auto morphHitMiss = registry.Create("MorphologyEx");
+    morphHitMiss->SetParameter("op", 5); // HITMISS
+    morphHitMiss->SetParameter("ksize", 3);
+    morphHitMiss->SetParameter("polarity", 1);
+    cv::Mat hitMissOut;
+    Require(morphHitMiss->Process(bgrBinary, hitMissOut, errMsg),
+            "MorphologyEx HITMISS on 3-channel input should succeed: " + errMsg);
+    Require(hitMissOut.channels() == 1, "MorphologyEx HITMISS output should be single-channel");
+
+    // 2. AdaptiveThreshold invert 参数与灰度前置代码生成
+    // 目标线宽 8px 小于局部邻域 blockSize=17，确保中心暗目标相对邻域均值更暗
+    cv::Mat lightBgDarkText(80, 80, CV_8UC3, cv::Scalar(225, 225, 225));
+    cv::rectangle(lightBgDarkText, cv::Rect(36, 36, 8, 8), cv::Scalar(35, 35, 35), -1);
+    auto adaptiveOp = registry.Create("AdaptiveThreshold");
+    Require(adaptiveOp != nullptr, "AdaptiveThreshold should be registered");
+    adaptiveOp->SetParameter("blockSize", 16); // 偶数也应自动转为 17
+    adaptiveOp->SetParameter("C", 10.0);
+    adaptiveOp->SetParameter("invert", true);
+    cv::Mat adaptiveOut;
+    Require(adaptiveOp->Process(lightBgDarkText, adaptiveOut, errMsg),
+            "AdaptiveThreshold failed: " + errMsg);
+    Require(adaptiveOut.at<uchar>(40, 40) == 255 && adaptiveOut.at<uchar>(5, 5) == 0,
+            "AdaptiveThreshold invert=true should turn dark target white and bright bg black");
+    Require(adaptiveOp->GenerateCppCode("src", "dst").find("THRESH_BINARY_INV") != std::string::npos,
+            "AdaptiveThreshold C++ codegen should emit THRESH_BINARY_INV when invert=true");
+
+    // 3. LUT index 17 应映射为 OpenCV COLORMAP_TURBO (value=20)
+    cv::Mat ramp(1, 256, CV_8UC1);
+    for (int c = 0; c < 256; ++c)
+    {
+        ramp.at<uchar>(0, c) = static_cast<uchar>(c);
+    }
+    auto lutOp = registry.Create("LUT");
+    Require(lutOp != nullptr, "LUT should be registered");
+    lutOp->SetParameter("colormap", 17);
+    cv::Mat lutOut;
+    Require(lutOp->Process(ramp, lutOut, errMsg), "LUT COLORMAP_TURBO failed: " + errMsg);
+    cv::Mat expectedTurbo;
+    cv::applyColorMap(ramp, expectedTurbo, cv::COLORMAP_TURBO);
+    Require(cv::norm(lutOut, expectedTurbo, cv::NORM_INF) == 0.0,
+            "LUT index 17 must match cv::COLORMAP_TURBO");
+    Require(lutOp->GenerateCppCode("src", "dst").find("COLORMAP_TURBO") != std::string::npos,
+            "LUT C++ codegen should reference COLORMAP_TURBO");
+
+    // 4. FitLine 垂直直线防除零溢出与空图检查
+    cv::Mat verticalLineImg = cv::Mat::zeros(100, 100, CV_8UC1);
+    for (int y = 10; y < 90; ++y)
+    {
+        verticalLineImg.at<uchar>(y, 50) = 255;
+    }
+    auto fitLineOp = registry.Create("FitLine");
+    Require(fitLineOp != nullptr, "FitLine should be registered");
+    cv::Mat fitLineOut;
+    Require(fitLineOp->Process(verticalLineImg, fitLineOut, errMsg),
+            "FitLine vertical line failed: " + errMsg);
+    Require(!fitLineOp->GetResults().empty(), "FitLine should record structured line results");
+    Require(fitLineOp->GenerateCppCode("src", "dst").find("clipLine") != std::string::npos,
+            "FitLine C++ codegen should use clipLine instead of dividing by vx");
+
+    cv::Mat blankImg = cv::Mat::zeros(50, 50, CV_8UC1);
+    Require(!fitLineOp->Process(blankImg, fitLineOut, errMsg),
+            "FitLine should return false on blank image");
+
+    // 5. Inpaint 调用 cv::inpaint (TELEA 与 NS)
+    cv::Mat bgraScratch(64, 64, CV_8UC4, cv::Scalar(40, 80, 120, 255));
+    cv::line(bgraScratch, cv::Point(10, 32), cv::Point(54, 32), cv::Scalar(255, 255, 255, 255), 2);
+    auto inpaintOp = registry.Create("Inpaint");
+    Require(inpaintOp != nullptr, "Inpaint should be registered");
+    inpaintOp->SetParameter("inpaintRadius", 4);
+    inpaintOp->SetParameter("method", 1); // INPAINT_NS
+    cv::Mat inpaintOut;
+    Require(inpaintOp->Process(bgraScratch, inpaintOut, errMsg),
+            "Inpaint NS on BGRA image failed: " + errMsg);
+    Require(inpaintOut.channels() == 3 && inpaintOut.at<cv::Vec3b>(32, 32)[2] < 200,
+            "Inpaint should fill bright scratch pixels using cv::inpaint");
+
+    // 6. SkeletonThinning 4通道 BGRA + invert + 非占位代码生成
+    cv::Mat bgraBar(60, 60, CV_8UC4, cv::Scalar(255, 255, 255, 255));
+    cv::rectangle(bgraBar, cv::Rect(10, 22, 40, 16), cv::Scalar(0, 0, 0, 255), -1);
+    auto skelOp = registry.Create("SkeletonThinning");
+    Require(skelOp != nullptr, "SkeletonThinning should be registered");
+    skelOp->SetParameter("method", 0);
+    skelOp->SetParameter("maxIters", 40);
+    skelOp->SetParameter("thresholdVal", 128);
+    skelOp->SetParameter("invert", true);
+    cv::Mat skelOut;
+    Require(skelOp->Process(bgraBar, skelOut, errMsg),
+            "SkeletonThinning on 4-channel dark object failed: " + errMsg);
+    const int skelPixels = cv::countNonZero(skelOut);
+    Require(skelPixels > 10 && skelPixels < 40 * 16,
+            "SkeletonThinning with invert=true should produce thin skeleton of dark bar");
+    Require(skelOp->GenerateCppCode("src", "dst").find("cv::erode") != std::string::npos,
+            "SkeletonThinning C++ codegen should emit real thinning loop");
+
+    // 7. FindContours 结构化结果与 Python codegen (避免 np.int0)
+    auto contoursOp = registry.Create("FindContours");
+    Require(contoursOp != nullptr, "FindContours should be registered");
+    contoursOp->SetParameter("drawType", 2);
+    cv::Mat contoursOut;
+    Require(contoursOp->Process(whiteObj, contoursOut, errMsg), "FindContours failed: " + errMsg);
+    Require(!contoursOp->GetResults().empty(), "FindContours should populate measurement results");
+    Require(contoursOp->GeneratePythonCode("src", "dst").find("np.int0") == std::string::npos,
+            "FindContours Python codegen must not use removed np.int0");
+
+    // 8. ChannelSplit 1-ch normalize + 4-ch BGRA, CLAHE/EqualizeHist/Invert 4-ch, CropROI 越界裁剪, AI 关键词映射
+    cv::Mat lowContrastGray(32, 32, CV_8UC1, cv::Scalar(50));
+    lowContrastGray.at<uchar>(10, 10) = 60;
+    auto splitOp = registry.Create("ChannelSplit");
+    Require(splitOp != nullptr, "ChannelSplit should be registered");
+    splitOp->SetParameter("channel", 3); // HSV H
+    splitOp->SetParameter("normalize", true);
+    cv::Mat splitOut;
+    Require(splitOp->Process(lowContrastGray, splitOut, errMsg), "ChannelSplit 1-ch failed");
+    double minVal = 0.0, maxVal = 0.0;
+    cv::minMaxLoc(splitOut, &minVal, &maxVal);
+    Require(std::abs(maxVal - 255.0) < 1e-3, "ChannelSplit 1-ch with normalize=true should stretch to 255");
+    Require(splitOp->Process(bgraScratch, splitOut, errMsg), "ChannelSplit 4-ch HSV failed: " + errMsg);
+
+    auto invertOp = registry.Create("Invert");
+    Require(invertOp != nullptr, "Invert should be registered");
+    invertOp->SetParameter("mode", 1); // B channel only
+    invertOp->SetParameter("blend", 100);
+    cv::Mat inv4Out;
+    Require(invertOp->Process(bgraScratch, inv4Out, errMsg), "Invert 4-ch failed");
+    Require(inv4Out.at<cv::Vec4b>(0, 0)[0] == 215 && inv4Out.at<cv::Vec4b>(0, 0)[1] == 80,
+            "Invert mode=1 on BGRA should invert B channel while preserving G channel");
+
+    auto claheOp = registry.Create("CLAHE");
+    Require(claheOp != nullptr, "CLAHE should be registered");
+    cv::Mat claheOut;
+    Require(claheOp->Process(bgraScratch, claheOut, errMsg), "CLAHE 4-ch failed: " + errMsg);
+    Require(claheOp->GenerateCppCode("src", "dst").find("COLOR_BGRA2GRAY") != std::string::npos,
+            "CLAHE C++ codegen should handle 4-channel input");
+
+    auto eqOp = registry.Create("EqualizeHist");
+    Require(eqOp != nullptr, "EqualizeHist should be registered");
+    eqOp->SetParameter("mode", 0);
+    eqOp->SetParameter("blend", 50);
+    cv::Mat eqOut;
+    Require(eqOp->Process(bgraScratch, eqOut, errMsg), "EqualizeHist 4-ch failed: " + errMsg);
+    Require(eqOp->GenerateCppCode("src", "dst").find("gray_dst") != std::string::npos,
+            "EqualizeHist mode=0 blend<100 C++ codegen should blend against gray image");
+
+    auto cropOp = registry.Create("CropROI");
+    Require(cropOp != nullptr, "CropROI should be registered");
+    cropOp->SetParameter("xRatio", 80);
+    cropOp->SetParameter("yRatio", 80);
+    cropOp->SetParameter("wRatio", 50);
+    cropOp->SetParameter("hRatio", 50);
+    cv::Mat cropOut;
+    Require(cropOp->Process(bgraScratch, cropOut, errMsg), "CropROI clamped region should succeed: " + errMsg);
+    Require(cropOp->GenerateCppCode("src", "dst").find("& cv::Rect(0, 0") != std::string::npos,
+            "CropROI C++ codegen should clamp ROI to image bounds");
+
+    const ValidatedAiPlan aiMorph = AiResponseValidator::ValidateAndParse(
+        QString::fromUtf8("建议先高斯滤波再执行形态学开运算。"));
+    bool hasMorphologyEx = false;
+    for (const QJsonValue& val : aiMorph.PipelineSteps)
+    {
+        if (val.toObject().value("name").toString() == "MorphologyEx")
+        {
+            hasMorphologyEx = true;
+            break;
+        }
+    }
+    Require(hasMorphologyEx, "AiResponseValidator should map '形态学' to MorphologyEx");
+}
+
+void TestFindLineCaliperTool()
+{
+    FlowNodeRegistry::Instance().RegisterAllBuiltinNodes();
+    auto& flowReg = FlowNodeRegistry::Instance();
+    Require(flowReg.Has("FindLineCaliper"), "FindLineCaliper should be registered in FlowNodeRegistry");
+
+    // 1. 垂直暗->亮边缘找线与离群点剔除开关对比
+    cv::Mat vertImg(240, 240, CV_8UC1, cv::Scalar(20));
+    cv::rectangle(vertImg, cv::Rect(120, 0, 120, 240), cv::Scalar(230), -1);
+
+    // 在上下两个位置制造偏离 20px 的干扰缺陷块（离群跃迁点）
+    cv::Mat glitchImg = vertImg.clone();
+    cv::rectangle(glitchImg, cv::Rect(100, 42, 20, 14), cv::Scalar(230), -1);
+    cv::rectangle(glitchImg, cv::Rect(100, 184, 20, 14), cv::Scalar(230), -1);
+
+    auto caliperNode = flowReg.Create("FindLineCaliper");
+    Require(caliperNode != nullptr, "Failed to create FindLineCaliper node");
+    caliperNode->SetParameter("numCalipers", 15);
+    caliperNode->SetParameter("searchAngleDeg", 0.0); // 从左向右扫垂直边界
+    caliperNode->SetParameter("polarity", 0);         // 暗 -> 亮
+    caliperNode->SetParameter("edgeSelectMode", 1);   // First Edge 使左凸起产生明显离群跃迁点
+    caliperNode->SetParameter("contrastThreshold", 15.0);
+    caliperNode->SetParameter("outlierIgnoreCount", 3);
+    caliperNode->SetParameter("outlierDistancePx", 3.0);
+
+    FlowNodeInput inputPkt;
+    inputPkt.Ports["in"] = FlowPortPacket::FromImage(glitchImg);
+    FlowNodeOutput outRobust;
+    std::string errMsg;
+    Require(caliperNode->Execute(inputPkt, outRobust, errMsg), "FindLineCaliper robust run failed: " + errMsg);
+
+    const QJsonObject& measRobust = outRobust.InspectionPayload.Measurements;
+    Require(measRobust.value("findline.found").toBool(), "FindLineCaliper should detect vertical line");
+    Require(measRobust.value("findline.outlierCount").toDouble() >= 1.5,
+            "FindLineCaliper should reject at least 2 injected outliers");
+    Require(std::abs(measRobust.value("findline.centerX").toDouble() - 120.0) < 1.5,
+            "Robust FindLineCaliper X should resist outliers near 120px");
+    Require(std::abs(std::abs(measRobust.value("findline.angle").toDouble()) - 90.0) < 1.0,
+            "Vertical FindLineCaliper angle should be close to 90 deg");
+
+    // 将忽略离群点数设为 0，退化为保留全部点最小二乘，中心 X 应被向左拉偏且 RMS 变大
+    caliperNode->SetParameter("outlierIgnoreCount", 0);
+    FlowNodeOutput outNoTrim;
+    Require(caliperNode->Execute(inputPkt, outNoTrim, errMsg), "FindLineCaliper untrimmed run failed: " + errMsg);
+    const QJsonObject& measNoTrim = outNoTrim.InspectionPayload.Measurements;
+    Require(measNoTrim.value("findline.outlierCount").toDouble() == 0.0,
+            "outlierIgnoreCount=0 must keep all transition points");
+    Require(measNoTrim.value("findline.centerX").toDouble() < 118.8 &&
+            measNoTrim.value("findline.rmsError").toDouble() > 2.5,
+            "Without outlier rejection, least squares fit should reflect outlier pull");
+
+    // 2. 倾斜边缘角度适配与角度 NG 公差判定
+    cv::Mat angledImg(260, 260, CV_8UC3, cv::Scalar(25, 25, 25));
+    const double slope = std::tan(20.0 * 3.14159265358979323846 / 180.0);
+    for (int y = 0; y < angledImg.rows; ++y)
+    {
+        for (int x = 0; x < angledImg.cols; ++x)
+        {
+            double edgeY = 130.0 + slope * (x - 130.0);
+            if (y >= edgeY)
+            {
+                angledImg.at<cv::Vec3b>(y, x) = cv::Vec3b(220, 220, 220);
+            }
+        }
+    }
+
+    auto angledNode = flowReg.Create("FindLineCaliper");
+    angledNode->SetParameter("numCalipers", 15);
+    angledNode->SetParameter("searchAngleDeg", 110.0); // 沿 +20° 斜线法线方向 (90+20) 从暗向亮扫
+    angledNode->SetParameter("polarity", 0);
+    angledNode->SetParameter("outlierIgnoreCount", 2);
+    angledNode->SetParameter("outlierDistancePx", 2.5);
+    angledNode->SetParameter("minLineAngleDeg", 15.0);
+    angledNode->SetParameter("maxLineAngleDeg", 25.0);
+    angledNode->SetParameter("enableVerdict", true);
+
+    FlowNodeInput angledIn;
+    angledIn.Ports["in"] = FlowPortPacket::FromImage(angledImg);
+    FlowNodeOutput angledOut;
+    Require(angledNode->Execute(angledIn, angledOut, errMsg), "FindLineCaliper angled run failed: " + errMsg);
+    const double detectedAng = angledOut.InspectionPayload.Measurements.value("findline.angle").toDouble();
+    Require(std::abs(detectedAng - 20.0) < 1.5,
+            "Angled FindLineCaliper should recover ~20 deg slope, got " + std::to_string(detectedAng));
+    Require(angledOut.Verdict == NodeVerdictStatus::Pass, "Angled line within tolerance should pass");
+
+    // 收窄角度公差验证 NG 判定
+    angledNode->SetParameter("minLineAngleDeg", -5.0);
+    angledNode->SetParameter("maxLineAngleDeg", 5.0);
+    FlowNodeOutput angledNgOut;
+    Require(angledNode->Execute(angledIn, angledNgOut, errMsg), "FindLineCaliper NG check failed: " + errMsg);
+    Require(angledNgOut.Verdict == NodeVerdictStatus::Fail, "Out-of-tolerance angle should fail verdict");
+
+    Require(angledNode->GenerateCppCode({{"in", "src"}}, {{"out", "dst"}}).find("cv::fitLine") != std::string::npos,
+            "FindLineCaliper C++ codegen should emit cv::fitLine");
+    Require(angledNode->GeneratePythonCode({{"in", "src"}}, {{"out", "dst"}}).find("cv2.fitLine") != std::string::npos,
+            "FindLineCaliper Python codegen should emit cv2.fitLine");
+
+    // 3. 默认参数（任意极性）在橙色亮矩形右边界(亮->暗)上的即时检出测试
+    cv::Mat orangeEdgeImg(260, 320, CV_8UC3, cv::Scalar(40, 40, 40));
+    cv::rectangle(orangeEdgeImg, cv::Rect(50, 40, 150, 160), cv::Scalar(0, 165, 255), -1); // 亮橙色区域右边界 x=200
+
+    auto defaultNode = flowReg.Create("FindLineCaliper");
+    Require(defaultNode != nullptr, "Failed to create default FindLineCaliper");
+    RoiRegion measRoi;
+    measRoi.Id = "roi_orange_edge";
+    measRoi.Role = RoiRole::Measurement;
+    measRoi.Shape = RoiShapeType::RotatedRect;
+    measRoi.Center = cv::Point2d(200.0, 120.0);
+    measRoi.Width = 76.0;
+    measRoi.Height = 180.0;
+    measRoi.AngleDeg = 0.0;
+    defaultNode->SetRois({ measRoi });
+
+    FlowNodeInput defaultIn;
+    defaultIn.Ports["in"] = FlowPortPacket::FromImage(orangeEdgeImg);
+    FlowNodeOutput defaultOut;
+    Require(defaultNode->Execute(defaultIn, defaultOut, errMsg), "Default FindLineCaliper failed: " + errMsg);
+    Require(defaultOut.InspectionPayload.Measurements.value("findline.found").toBool(),
+            "Default polarity (Any Polarity) should detect bright-to-dark edge in ROI");
+    Require(std::abs(defaultOut.InspectionPayload.Measurements.value("findline.centerX").toDouble() - 200.0) < 1.5,
+            "Default FindLineCaliper should locate right edge near x=200");
+}
+
+void TestFlowGraphOrientationAndVerticalLayout()
+{
+    auto& flowReg = FlowNodeRegistry::Instance();
+    FlowGraph graph;
+    Require(graph.GetOrientation() == FlowOrientation::Horizontal,
+            "Default FlowGraph orientation should be Horizontal");
+
+    std::string idSrc = graph.AddNode(flowReg.Create("ImageSource"), QPointF(0, 0));
+    std::string idLoc = graph.AddNode(flowReg.Create("TemplateLocate"), QPointF(0, 0));
+    std::string idBlob = graph.AddNode(flowReg.Create("BlobInspection"), QPointF(0, 0));
+    std::string err;
+    Require(!graph.AddEdge(idSrc, "out", idLoc, "in", err).empty(), "Connect src -> loc failed: " + err);
+    Require(!graph.AddEdge(idSrc, "out", idBlob, "in", err).empty(), "Connect src -> blob failed: " + err);
+
+    // 1. 水平排版：下游节点在右侧，同层并行分支纵向排列
+    graph.AutoLayout();
+    const FlowGraphNode* nSrc = graph.FindNode(idSrc);
+    const FlowGraphNode* nLoc = graph.FindNode(idLoc);
+    const FlowGraphNode* nBlob = graph.FindNode(idBlob);
+    Require(nSrc && nLoc && nBlob, "FlowGraph nodes missing");
+    Require(nLoc->Position.x() > nSrc->Position.x(), "Horizontal layout should place downstream nodes to the right");
+    Require(nBlob->Position.y() > nLoc->Position.y(), "Horizontal layout should stack parallel branches vertically");
+
+    // 2. 切换至纵向流程并自动重排：下游节点在下方，同层并行分支横向并列
+    graph.SetOrientation(FlowOrientation::Vertical, true);
+    Require(graph.GetOrientation() == FlowOrientation::Vertical, "FlowGraph orientation should switch to Vertical");
+    Require(nLoc->Position.y() > nSrc->Position.y(), "Vertical layout should place downstream nodes below upstream");
+    Require(nBlob->Position.x() > nLoc->Position.x(), "Vertical layout should arrange parallel branches horizontally");
+    Require(std::abs(nBlob->Position.y() - nLoc->Position.y()) < 1e-6, "Same depth nodes in Vertical mode should share Y");
+
+    // 3. JSON 序列化往返保持方向设置，且缺失字段的旧工程默认回退为水平方向
+    QJsonObject verticalJson = graph.ToJson();
+    Require(verticalJson["orientation"].toString() == "vertical", "FlowGraph JSON should persist vertical orientation");
+    FlowGraph restored;
+    Require(restored.FromJson(verticalJson, err), "FlowGraph FromJson vertical failed: " + err);
+    Require(restored.GetOrientation() == FlowOrientation::Vertical, "Restored graph should preserve Vertical orientation");
+
+    QJsonObject legacyJson = verticalJson;
+    legacyJson.remove("orientation");
+    FlowGraph restoredLegacy;
+    Require(restoredLegacy.FromJson(legacyJson, err), "FlowGraph FromJson legacy failed: " + err);
+    Require(restoredLegacy.GetOrientation() == FlowOrientation::Horizontal, "Legacy graph JSON should default to Horizontal");
+}
 }
 
 int main(int argc, char* argv[])
@@ -1166,6 +1602,7 @@ int main(int argc, char* argv[])
         TestProjectRoundTripAndTransactionalLoad();
         TestPipelineExceptionBoundary();
         TestMatUtilsColorIntegrity();
+        TestPixelProbeFormatting();
         TestContourVisibilityAndCanvasMode();
         TestAppSettingsPathPersistence();
         TestPipelineBulkEnableDisable();
@@ -1185,6 +1622,9 @@ int main(int argc, char* argv[])
         TestFixtureRoiFollowAndFlowDrivenInspection();
         TestImageSourceExternalFileOverride();
         TestRoiInverseTransformAndOverlay();
+        TestMorphologyPolarityAndOperatorFixes();
+        TestFindLineCaliperTool();
+        TestFlowGraphOrientationAndVerticalLayout();
         std::cout << "All VisionStudio core tests passed." << std::endl;
         return 0;
     }

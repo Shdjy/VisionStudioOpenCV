@@ -8,7 +8,7 @@ std::string PythonCodeGenerator::Generate(const PipelineManager& pipeline, const
        << "# -*- coding: utf-8 -*-\n"
        << "\"\"\"\n"
        << "============================================================================\n"
-       << "由 VisionStudio OpenCV 自动生成的 Python 机器视觉处理流水线代码\n"
+       << "由 VisionStudio 自动生成的 Python 机器视觉处理流水线代码\n"
        << "环境依赖: opencv-python, numpy\n"
        << "安装命令: pip install opencv-python numpy\n"
        << "============================================================================\n"
@@ -105,7 +105,7 @@ std::string PythonCodeGenerator::GenerateFlow(const FlowGraph& flowGraph, const 
     std::stringstream ss;
     ss << "#!/usr/bin/env python3\n"
        << "# -*- coding: utf-8 -*-\n"
-       << "\"\"\"由 VisionStudio OpenCV 自动生成的 DAG 流程图 Python 代码\"\"\"\n\n"
+       << "\"\"\"由 VisionStudio 自动生成的 DAG 流程图 Python 代码\"\"\"\n\n"
        << "import cv2\n"
        << "import numpy as np\n"
        << "import sys\n\n"

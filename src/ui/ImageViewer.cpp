@@ -16,10 +16,29 @@ ImageViewer::ImageViewer(QWidget* parent)
 {
     ui->setupUi(this);
 
-    // 1. 设置主布局 Stretch，确保 viewSplitter 充满所有可用区域
+    // 1. 设置主布局 Stretch，确保 viewSplitter 充满所有可用区域，取消图像显示宽高上限限制
+    setMinimumWidth(0);
+    setMaximumWidth(QWIDGETSIZE_MAX);
     ui->verticalLayout->setStretch(0, 0); // 顶部工具栏高度固定
     ui->verticalLayout->setStretch(1, 1); // 视口 Splitter 占满全部剩余空间
     ui->verticalLayout->setStretch(2, 0); // 底部状态栏高度固定
+
+    // 底部状态栏分为两行完整显示，并采用 Ignored + 等宽数字字体防抖防挤压
+    ui->statusFrame->setMinimumWidth(0);
+    if (ui->statusLayout)
+    {
+        ui->statusLayout->setStretch(0, 0);
+        ui->statusLayout->setStretch(1, 0);
+    }
+    ui->lblPixelProbe->setMinimumWidth(0);
+    ui->lblPixelProbe->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    ui->lblImageInfo->setMinimumWidth(0);
+    ui->lblImageInfo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    QFont probeFont = ui->lblPixelProbe->font();
+    probeFont.setFamilies({ "Consolas", "Microsoft YaHei UI", "monospace" });
+    probeFont.setFixedPitch(true);
+    ui->lblPixelProbe->setFont(probeFont);
+    ui->lblImageInfo->setFont(probeFont);
 
     ui->viewSplitter->setChildrenCollapsible(false);
     ui->viewSplitter->setStretchFactor(0, 1);
@@ -908,11 +927,11 @@ void ImageViewer::HandleMouseMove(QGraphicsView* view, const QPointF& scenePos)
         if (!_currentOriginalMat.empty() && x >= 0 && x < _currentOriginalMat.cols && y >= 0 && y < _currentOriginalMat.rows)
         {
             PixelProbeInfo probe = MatUtils::GetPixelInfo(_currentOriginalMat, x, y);
-            ui->lblPixelProbe->setText(QString("探针 [原图]: %1").arg(QString::fromStdString(probe.FormattedText)));
+            ui->lblPixelProbe->setText(QString("[原图] %1").arg(QString::fromStdString(probe.FormattedText)));
         }
         else
         {
-            ui->lblPixelProbe->setText("探针 [原图]: 超出图像边界");
+            ui->lblPixelProbe->setText("[原图] 超出图像边界");
         }
     }
     else
@@ -922,13 +941,13 @@ void ImageViewer::HandleMouseMove(QGraphicsView* view, const QPointF& scenePos)
             PixelProbeInfo probe = MatUtils::GetPixelInfo(_currentProcessedMat, x, y);
             emit PixelHovered(probe);
             QString prefix = (_compareMode == ViewCompareMode::SideBySide || _compareMode == ViewCompareMode::TopBottom)
-                                 ? "探针 [处理图]: "
-                                 : "探针: ";
+                                 ? "[处理图] "
+                                 : "";
             ui->lblPixelProbe->setText(prefix + QString::fromStdString(probe.FormattedText));
         }
         else
         {
-            ui->lblPixelProbe->setText("探针: 超出图像边界");
+            ui->lblPixelProbe->setText("超出图像边界");
         }
     }
 }

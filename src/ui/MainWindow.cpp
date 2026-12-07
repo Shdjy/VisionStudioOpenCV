@@ -15,10 +15,14 @@
 #include "../utils/ImageIoUtils.h"
 #include "../utils/IconUtils.h"
 #include "../utils/AppSettings.h"
+#include <QApplication>
 #include <QFileDialog>
+#include <QLayout>
 #include <QMessageBox>
+#include <QResizeEvent>
 #include <QStyle>
 #include <QShowEvent>
+#include <QTimer>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -39,7 +43,7 @@ MainWindow::MainWindow(QWidget* parent)
     InitUiAndDocks();
     SetupConnections();
 
-    Logger::Info("MainWindow", "VisionStudio OpenCV 系统初始化完成 (含通用智能检测与 AI 引擎)");
+    Logger::Info("MainWindow", "VisionStudio 系统初始化完成 (含通用智能检测与 AI 引擎)");
 
     LoadDefaultTestImage();
 }
@@ -71,13 +75,40 @@ void MainWindow::showEvent(QShowEvent* event)
         // 1. 确保启动全屏最大化
         setWindowState(windowState() | Qt::WindowMaximized);
 
-        // 2. 默认三栏比例：最左侧算子库占比最小(195px)，中间算法流程图与右侧图像效果均衡铺满剩余空间
-        resizeDocks({ _dockOperators }, { 195 }, Qt::Horizontal);
+        // 2. 默认三栏比例：最左侧算子库默认适配文字长度，流程图与图像显示区平分剩余宽度(50%/50%)
+        const int defaultDockWidth = _operatorTree ? _operatorTree->GetRecommendedWidth() : 210;
+        resizeDocks({ _dockOperators }, { defaultDockWidth }, Qt::Horizontal);
         if (_centerSplitter)
         {
-            int cw = std::max(800, ui->centralWidget->width());
-            _centerSplitter->setSizes({ cw * 47 / 100, cw * 53 / 100 });
+            int cw = std::max(400, ui->centralWidget->width());
+            _centerSplitter->setSizes({ cw / 2, cw - cw / 2 });
         }
+
+        // 最大化布局在事件循环首帧稳定后二次校准，使算子库适配文字且中央两侧严格平分宽度
+        QTimer::singleShot(0, this, [this]() {
+            if (!_dockOperators || !_operatorTree)
+            {
+                return;
+            }
+            const int targetDockW = _operatorTree->GetRecommendedWidth();
+            if (_dockOperators->isVisible())
+            {
+                resizeDocks({ _dockOperators }, { targetDockW }, Qt::Horizontal);
+            }
+            if (layout())
+            {
+                layout()->activate();
+            }
+            if (_centerSplitter)
+            {
+                int cw = ui->centralWidget->width();
+                if (cw <= 0)
+                {
+                    cw = std::max(400, width() - (_dockOperators->isVisible() ? targetDockW : 0));
+                }
+                _centerSplitter->setSizes({ cw / 2, cw - cw / 2 });
+            }
+        });
     }
 }
 
@@ -96,11 +127,17 @@ void MainWindow::InitUiAndDocks()
 
     _flowGraphWidget = new FlowGraphWidget(_centerSplitter);
     _flowGraphWidget->SetFlowGraph(&_flowGraph);
+    _flowGraphWidget->setMinimumWidth(0);
+    _flowGraphWidget->setMaximumWidth(QWIDGETSIZE_MAX);
 
     _rightViewSplitter = new QSplitter(Qt::Vertical, _centerSplitter);
     _rightViewSplitter->setChildrenCollapsible(false);
+    _rightViewSplitter->setMinimumWidth(0);
+    _rightViewSplitter->setMaximumWidth(QWIDGETSIZE_MAX);
 
     _imageViewer = new ImageViewer(_rightViewSplitter);
+    _imageViewer->setMinimumWidth(0);
+    _imageViewer->setMaximumWidth(QWIDGETSIZE_MAX);
     _histogramWidget = new HistogramWidget(_rightViewSplitter);
     _histogramWidget->hide(); // 仅在工具栏点击“测线剖面”时于右侧图像正下方显示
 
@@ -121,16 +158,23 @@ void MainWindow::InitUiAndDocks()
         dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetClosable);
     };
 
-    // 3. 最左侧 Dock: 紧凑型算子库（默认占比最小）
+    // 3. 最左侧 Dock: 算子库（不限制最小宽度以支持手动拖小，悬停时自动恢复至适配文字的默认宽度）
     _dockOperators = new QDockWidget("算子库", this);
     _dockOperators->setObjectName("dockOperators");
     configureDock(_dockOperators);
+    _dockOperators->setMinimumWidth(0);
+    _dockOperators->setMaximumWidth(QWIDGETSIZE_MAX);
+    _dockOperators->setAttribute(Qt::WA_Hover, true);
+    _dockOperators->setMouseTracking(true);
     _operatorTree = new OperatorTreeWidget(_dockOperators);
     _dockOperators->setWidget(_operatorTree);
+    _dockOperators->installEventFilter(this);
+    _operatorTree->installEventFilter(this);
     addDockWidget(Qt::LeftDockWidgetArea, _dockOperators);
 
-    // 4. 浮动节点参数与 ROI 编辑弹窗（取消右侧固定停靠，改为流程图中右键/双击唤出）
+    // 4. 浮动节点参数与 ROI 编辑弹窗（弹出并锚定于流程图区域，避免遮挡右侧图像视口）
     _nodeParamDialog = new NodePropertyDialog(this);
+    _nodeParamDialog->SetAnchorRegionWidget(_flowGraphWidget);
     _propertyPanel = _nodeParamDialog->GetPropertyPanel();
     _propertyPanel->SetPipelineManager(&_pipelineManager);
     _propertyPanel->SetFlowGraph(&_flowGraph);
@@ -627,7 +671,7 @@ void MainWindow::LoadDefaultTestImage()
     cv::line(defaultImg, cv::Point(725, 260), cv::Point(725, 370), cv::Scalar(0, 0, 255), 2);
 
     // 文字
-    cv::putText(defaultImg, "VisionStudio OpenCV Industrial Test Target", cv::Point(40, 565),
+    cv::putText(defaultImg, "VisionStudio Industrial Test Target", cv::Point(40, 565),
                 cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(255, 255, 255), 2);
 
     _openedSourceImage = defaultImg;
@@ -788,8 +832,18 @@ void MainWindow::OnClearPipeline()
         return;
     }
     _flowGraph.Clear();
+    if (_flowGraphWidget)
+    {
+        _flowGraphWidget->SelectNode("");
+    }
     _propertyPanel->SetCurrentNode("");
     _imageViewer->SetRoisOverlay({}, nullptr, false);
+    if (!_openedSourceImage.empty())
+    {
+        SyncEffectiveSourceImage(_openedSourceImage);
+        _imageViewer->SetImage(_openedSourceImage, _openedSourceImage);
+    }
+    _lblPipelineTime->setText("流程耗时: 0.0 ms");
 }
 
 void MainWindow::OnAbout()
@@ -806,11 +860,20 @@ void MainWindow::OnResetLayout()
     _dockCode->hide();
     _dockLog->hide();
 
-    resizeDocks({ _dockOperators }, { 195 }, Qt::Horizontal);
+    const int targetDockW = _operatorTree ? _operatorTree->GetRecommendedWidth() : 210;
+    resizeDocks({ _dockOperators }, { targetDockW }, Qt::Horizontal);
+    if (layout())
+    {
+        layout()->activate();
+    }
     if (_centerSplitter)
     {
-        int cw = std::max(800, ui->centralWidget->width());
-        _centerSplitter->setSizes({ cw * 47 / 100, cw * 53 / 100 });
+        int cw = ui->centralWidget->width();
+        if (cw <= 0)
+        {
+            cw = std::max(400, width() - targetDockW);
+        }
+        _centerSplitter->setSizes({ cw / 2, cw - cw / 2 });
     }
 }
 
@@ -854,10 +917,14 @@ void MainWindow::OnFlowNodeSelected(const QString& nodeId)
         }
     }
 
-    cv::Mat preview = _flowGraph.GetNodePreviewImage(nodeId.toStdString());
+    cv::Mat preview = !nodeId.isEmpty() ? _flowGraph.GetNodePreviewImage(nodeId.toStdString()) : cv::Mat();
     if (preview.empty())
     {
         preview = _flowGraph.GetLastSummary().FinalPreviewImage;
+    }
+    if (preview.empty())
+    {
+        preview = !_openedSourceImage.empty() ? _openedSourceImage : _currentSourceImage;
     }
     if (!preview.empty())
     {
@@ -961,6 +1028,10 @@ void MainWindow::OnPipelineExecutionCompleted(double totalTimeMs)
     {
         _imageViewer->SetImage(preview, _currentSourceImage);
     }
+    else if (!_openedSourceImage.empty())
+    {
+        _imageViewer->SetImage(_openedSourceImage, _openedSourceImage);
+    }
 
     if (!selId.isEmpty())
     {
@@ -974,10 +1045,58 @@ void MainWindow::OnPipelineExecutionCompleted(double totalTimeMs)
         }
         SyncSelectedNodeRoisToViewer(selId);
     }
+    else
+    {
+        if (_nodeParamDialog && _nodeParamDialog->isVisible())
+        {
+            _propertyPanel->SetCurrentNode("");
+        }
+        SyncSelectedNodeRoisToViewer("");
+    }
 }
 
 void MainWindow::OnShowAiSettingsDialog()
 {
     AiSettingsDialog dlg(this);
     dlg.exec();
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    if (_dockOperators && _operatorTree && (watched == _dockOperators || watched == _operatorTree))
+    {
+        if (watched == _dockOperators && event->type() == QEvent::Resize && !_isAutoExpandingOperatorDock)
+        {
+            auto* re = static_cast<QResizeEvent*>(event);
+            if (re->oldSize().width() > 0 &&
+                re->size().width() < re->oldSize().width() &&
+                (QApplication::mouseButtons() & Qt::LeftButton))
+            {
+                _operatorDockShrinkTimer.restart();
+            }
+        }
+        else if ((event->type() == QEvent::HoverEnter ||
+                  event->type() == QEvent::HoverMove ||
+                  event->type() == QEvent::Enter) &&
+                 !_isAutoExpandingOperatorDock &&
+                 _dockOperators->isVisible() &&
+                 !_dockOperators->isFloating() &&
+                 QApplication::mouseButtons() == Qt::NoButton)
+        {
+            if (!_operatorDockShrinkTimer.isValid() || _operatorDockShrinkTimer.elapsed() >= 350)
+            {
+                const int defaultWidth = _operatorTree->GetRecommendedWidth();
+                if (_dockOperators->width() < defaultWidth - 6)
+                {
+                    _isAutoExpandingOperatorDock = true;
+                    resizeDocks({ _dockOperators }, { defaultWidth }, Qt::Horizontal);
+                    QTimer::singleShot(120, this, [this]() {
+                        _isAutoExpandingOperatorDock = false;
+                    });
+                }
+            }
+        }
+    }
+
+    return QMainWindow::eventFilter(watched, event);
 }

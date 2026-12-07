@@ -355,7 +355,7 @@ ValidatedAiPlan AiResponseValidator::ValidateAndParse(const QString& rawResponse
             {"sobel", "Sobel"},
             {"dilate", "Dilate"}, {"膨胀", "Dilate"},
             {"erode", "Erode"}, {"腐蚀", "Erode"},
-            {"morphology", "Morphology"}, {"形态学", "Morphology"},
+            {"morphology", "MorphologyEx"}, {"形态学", "MorphologyEx"},
             {"contour", "FindContours"}, {"轮廓", "FindContours"},
             {"bilateral", "BilateralFilter"}, {"双边滤波", "BilateralFilter"},
             {"equalize", "EqualizeHist"}, {"直方图均衡", "EqualizeHist"}

@@ -3,9 +3,11 @@
 #include "../core/OpCategory.h"
 #include <QApplication>
 #include <QDrag>
+#include <QFontMetrics>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QStyle>
+#include <algorithm>
 #include <map>
 
 namespace
@@ -22,17 +24,46 @@ QString StripTrailingParen(const std::string& raw)
 }
 } // namespace
 
+QSize OperatorTreeWidget::sizeHint() const
+{
+    return QSize(GetRecommendedWidth(), 500);
+}
+
+QSize OperatorTreeWidget::minimumSizeHint() const
+{
+    return QSize(48, 180);
+}
+
+int OperatorTreeWidget::GetRecommendedWidth() const
+{
+    return _recommendedWidth;
+}
+
 OperatorTreeWidget::OperatorTreeWidget(QWidget* parent)
     : QWidget(parent)
     , ui(new Ui::OperatorTreeWidget)
 {
     ui->setupUi(this);
 
-    ui->treeOperators->setIndentation(10);
+    // 解除子控件隐式最小宽度限制，支持用户手动将算子库拖拽到更窄宽度
+    setMinimumWidth(0);
+    ui->editSearch->setMinimumWidth(0);
+    ui->editSearch->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    ui->btnExpandAll->setMinimumWidth(0);
+    ui->btnExpandAll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    ui->btnCollapseAll->setMinimumWidth(0);
+    ui->btnCollapseAll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    ui->treeOperators->setMinimumWidth(0);
+    ui->treeOperators->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+
+    ui->treeOperators->setIndentation(8);
     ui->treeOperators->setExpandsOnDoubleClick(false);
     ui->treeOperators->setDragEnabled(true);
+    ui->treeOperators->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    ui->treeOperators->setTextElideMode(Qt::ElideRight);
     ui->treeOperators->viewport()->installEventFilter(this);
-    ui->treeOperators->setStyleSheet("QTreeWidget::item { padding: 2px 2px; }");
+    ui->treeOperators->setStyleSheet("QTreeWidget::item { padding: 3px 4px; }");
+    ui->editSearch->setTextMargins(0, 0, 2, 0);
 
     connect(ui->editSearch, &QLineEdit::textChanged, this, &OperatorTreeWidget::OnSearchTextChanged);
     connect(ui->treeOperators, &QTreeWidget::itemDoubleClicked, this, &OperatorTreeWidget::OnItemDoubleClicked);
@@ -65,7 +96,6 @@ OperatorTreeWidget::OperatorTreeWidget(QWidget* parent)
         }
     });
 
-    connect(ui->btnAddOperator, &QToolButton::clicked, this, &OperatorTreeWidget::OnAddButtonClicked);
     connect(ui->btnExpandAll, &QToolButton::clicked, ui->treeOperators, &QTreeWidget::expandAll);
     connect(ui->btnCollapseAll, &QToolButton::clicked, ui->treeOperators, &QTreeWidget::collapseAll);
 
@@ -121,6 +151,38 @@ void OperatorTreeWidget::PopulateOperators()
 {
     auto ops = FlowNodeRegistry::Instance().GetAllNodes();
     BuildCategoryTree(ops);
+    UpdateRecommendedWidth();
+}
+
+void OperatorTreeWidget::UpdateRecommendedWidth()
+{
+    int maxTextWidth = 120;
+    const int indent = ui->treeOperators->indentation();
+    for (int i = 0; i < ui->treeOperators->topLevelItemCount(); ++i)
+    {
+        QTreeWidgetItem* catItem = ui->treeOperators->topLevelItem(i);
+        if (!catItem)
+        {
+            continue;
+        }
+        QFontMetrics catFm(catItem->font(0));
+        maxTextWidth = std::max(maxTextWidth, catFm.horizontalAdvance(catItem->text(0)) + indent * 2);
+
+        for (int j = 0; j < catItem->childCount(); ++j)
+        {
+            QTreeWidgetItem* opItem = catItem->child(j);
+            if (!opItem)
+            {
+                continue;
+            }
+            QFontMetrics opFm(opItem->font(0));
+            maxTextWidth = std::max(maxTextWidth, opFm.horizontalAdvance(opItem->text(0)) + indent * 3);
+        }
+    }
+
+    // 预留分支箭头、item 内边距、纵向滚动条及边框安全余量，完整展示算子名称
+    constexpr int kChromePadding = 44;
+    _recommendedWidth = std::clamp(maxTextWidth + kChromePadding, 175, 360);
 }
 
 void OperatorTreeWidget::BuildCategoryTree(const std::vector<FlowNodeMeta>& ops)
@@ -196,18 +258,5 @@ void OperatorTreeWidget::OnItemDoubleClicked(QTreeWidgetItem* item, int column)
     if (!opName.isEmpty())
     {
         emit OperatorAddRequested(opName);
-    }
-}
-
-void OperatorTreeWidget::OnAddButtonClicked()
-{
-    QTreeWidgetItem* cur = ui->treeOperators->currentItem();
-    if (cur && cur->childCount() == 0)
-    {
-        QString opName = cur->data(0, Qt::UserRole).toString();
-        if (!opName.isEmpty())
-        {
-            emit OperatorAddRequested(opName);
-        }
     }
 }

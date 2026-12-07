@@ -1,4 +1,4 @@
-/* VisionStudio OpenCV - 现代化工业 IDE 深色主题样式表 */
+/* VisionStudio - 现代化工业 IDE 深色主题样式表 */
 
 QMainWindow {
     background-color: #1e1e1e;
@@ -137,12 +137,49 @@ QLineEdit, QPlainTextEdit, QTextBrowser, QComboBox {
     color: #d4d4d4;
     border: 1px solid #3e3e42;
     border-radius: 3px;
-    padding: 3px;
+    padding: 3px 6px;
     selection-background-color: #264f78;
 }
 
 QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {
     border: 1px solid #007acc;
+}
+
+/* 修复 Qt QLineEdit 内置 clearButton (子控件为 QToolButton) 继承全局 min-width/min-height 导致的位置错位 */
+QLineEdit QToolButton {
+    min-width: 0px;
+    min-height: 0px;
+    max-width: 16px;
+    max-height: 16px;
+    padding: 0px;
+    margin: 0px 2px 0px 0px;
+    border: none;
+    border-radius: 8px;
+    background-color: transparent;
+}
+
+QLineEdit QToolButton:hover {
+    background-color: #3e3e42;
+    border: none;
+}
+
+/* 算子库专属紧凑搜索框与工具行 */
+QLineEdit#editSearch {
+    min-height: 24px;
+    padding: 3px 22px 3px 8px;
+    border-radius: 4px;
+    background-color: #1b1d21;
+}
+
+QToolButton#btnExpandAll,
+QToolButton#btnCollapseAll {
+    min-width: 0px;
+    min-height: 22px;
+    padding: 2px 7px;
+    font-size: 11px;
+    background-color: #2b2e33;
+    border: 1px solid #3c4048;
+    border-radius: 3px;
 }
 
 /* ==================== QSpinBox & QDoubleSpinBox 微调框专属样式 ==================== */
@@ -349,4 +386,14 @@ QStatusBar {
 QStatusBar QLabel {
     color: #ffffff;
     background-color: transparent;
+}
+
+/* 算子库树控件紧凑滚动条，释放更多水平文本空间 */
+QTreeWidget#treeOperators QScrollBar:vertical {
+    width: 7px;
+}
+
+QTreeWidget#treeOperators QScrollBar::handle:vertical {
+    min-height: 24px;
+    border-radius: 3px;
 }

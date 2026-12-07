@@ -7,7 +7,7 @@
 namespace
 {
 const char* kOrganization = "VisionStudio";
-const char* kApplication = "VisionStudioOpenCV";
+const char* kApplication = "VisionStudio";
 
 QString GetSystemFallbackDir(const QString& key)
 {

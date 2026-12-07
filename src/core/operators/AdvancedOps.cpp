@@ -1,6 +1,57 @@
 #include "AdvancedOps.h"
-#include <sstream>
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <random>
+#include <sstream>
+
+namespace
+{
+struct ColormapSpec
+{
+    int cvType;
+    const char* cppName;
+    const char* pyName;
+};
+
+/**
+ * @brief LUTOp 下拉菜单索引 (0..17) 与 OpenCV 真实 ColormapTypes 枚举的映射表
+ * @details EnumOptions 末尾 (index=17) 为 COLORMAP_TURBO，而 OpenCV 4 中 TURBO=20 (17..19 为 CIVIDIS/TWILIGHT)
+ */
+int ResolveColormapSpecIndex(int dropdownIdx)
+{
+    if (dropdownIdx < 0 || dropdownIdx > 17)
+    {
+        return 2; // 默认 COLORMAP_JET
+    }
+    return dropdownIdx;
+}
+
+const ColormapSpec& GetColormapSpec(int dropdownIdx)
+{
+    static const std::array<ColormapSpec, 18> kSpecs = {{
+        { cv::COLORMAP_AUTUMN,  "cv::COLORMAP_AUTUMN",  "cv2.COLORMAP_AUTUMN" },
+        { cv::COLORMAP_BONE,    "cv::COLORMAP_BONE",    "cv2.COLORMAP_BONE" },
+        { cv::COLORMAP_JET,     "cv::COLORMAP_JET",     "cv2.COLORMAP_JET" },
+        { cv::COLORMAP_WINTER,  "cv::COLORMAP_WINTER",  "cv2.COLORMAP_WINTER" },
+        { cv::COLORMAP_RAINBOW, "cv::COLORMAP_RAINBOW", "cv2.COLORMAP_RAINBOW" },
+        { cv::COLORMAP_OCEAN,   "cv::COLORMAP_OCEAN",   "cv2.COLORMAP_OCEAN" },
+        { cv::COLORMAP_SUMMER,  "cv::COLORMAP_SUMMER",  "cv2.COLORMAP_SUMMER" },
+        { cv::COLORMAP_SPRING,  "cv::COLORMAP_SPRING",  "cv2.COLORMAP_SPRING" },
+        { cv::COLORMAP_COOL,    "cv::COLORMAP_COOL",    "cv2.COLORMAP_COOL" },
+        { cv::COLORMAP_HSV,     "cv::COLORMAP_HSV",     "cv2.COLORMAP_HSV" },
+        { cv::COLORMAP_PINK,    "cv::COLORMAP_PINK",    "cv2.COLORMAP_PINK" },
+        { cv::COLORMAP_HOT,     "cv::COLORMAP_HOT",     "cv2.COLORMAP_HOT" },
+        { cv::COLORMAP_PARULA,  "cv::COLORMAP_PARULA",  "cv2.COLORMAP_PARULA" },
+        { cv::COLORMAP_MAGMA,   "cv::COLORMAP_MAGMA",   "cv2.COLORMAP_MAGMA" },
+        { cv::COLORMAP_INFERNO, "cv::COLORMAP_INFERNO", "cv2.COLORMAP_INFERNO" },
+        { cv::COLORMAP_PLASMA,  "cv::COLORMAP_PLASMA",  "cv2.COLORMAP_PLASMA" },
+        { cv::COLORMAP_VIRIDIS, "cv::COLORMAP_VIRIDIS", "cv2.COLORMAP_VIRIDIS" },
+        { cv::COLORMAP_TURBO,   "cv::COLORMAP_TURBO",   "cv2.COLORMAP_TURBO" }
+    }};
+    return kSpecs[static_cast<size_t>(ResolveColormapSpecIndex(dropdownIdx))];
+}
+}
 
 // ============================================================================
 // 1. LUTOp (LUT 查找表与伪彩色)
@@ -50,22 +101,39 @@ std::string LUTOp::GetPrincipleDoc() const
 
 bool LUTOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
+    if (input.empty())
+    {
+        errorMsg = "输入图像为空";
+        return false;
+    }
 
     int colormapIdx = _params[0].GetInt();
-    cv::Mat gray;
-    if (input.channels() > 1)
-    {
-        cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
-    }
-    else
-    {
-        gray = input;
-    }
+    const ColormapSpec& spec = GetColormapSpec(colormapIdx);
 
     try
     {
-        cv::applyColorMap(gray, output, colormapIdx);
+        cv::Mat gray;
+        if (input.channels() == 4)
+        {
+            cv::cvtColor(input, gray, cv::COLOR_BGRA2GRAY);
+        }
+        else if (input.channels() == 3)
+        {
+            cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
+        }
+        else
+        {
+            gray = input;
+        }
+
+        if (gray.depth() != CV_8U)
+        {
+            cv::Mat gray8u;
+            gray.convertTo(gray8u, CV_8U);
+            gray = gray8u;
+        }
+
+        cv::applyColorMap(gray, output, spec.cvType);
         return true;
     }
     catch (const cv::Exception& e)
@@ -77,23 +145,34 @@ bool LUTOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg
 
 std::string LUTOp::GenerateCppCode(const std::string& inVar, const std::string& outVar) const
 {
-    int colormapIdx = _params[0].GetInt();
+    const ColormapSpec& spec = GetColormapSpec(_params[0].GetInt());
+    std::string grayVar = outVar + "_gray";
     std::stringstream ss;
     ss << "// LUT 与伪彩色映射\n"
-       << "cv::Mat gray;\n"
-       << "if (" << inVar << ".channels() > 1) cv::cvtColor(" << inVar << ", gray, cv::COLOR_BGR2GRAY);\n"
-       << "else gray = " << inVar << ";\n"
-       << "cv::applyColorMap(gray, " << outVar << ", " << colormapIdx << ");";
+       << "cv::Mat " << grayVar << ";\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGRA2GRAY); }\n"
+       << "else if (" << inVar << ".channels() == 3) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGR2GRAY); }\n"
+       << "else { " << grayVar << " = " << inVar << "; }\n"
+       << "if (" << grayVar << ".depth() != CV_8U) { " << grayVar << ".convertTo(" << grayVar << ", CV_8U); }\n"
+       << "cv::applyColorMap(" << grayVar << ", " << outVar << ", " << spec.cppName << ");";
     return ss.str();
 }
 
 std::string LUTOp::GeneratePythonCode(const std::string& inVar, const std::string& outVar) const
 {
-    int colormapIdx = _params[0].GetInt();
+    const ColormapSpec& spec = GetColormapSpec(_params[0].GetInt());
+    std::string grayVar = "gray_" + outVar;
     std::stringstream ss;
     ss << "# LUT 与伪彩色映射\n"
-       << "gray = " << inVar << " if len(" << inVar << ".shape) == 2 else cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
-       << outVar << " = cv2.applyColorMap(gray, " << colormapIdx << ")";
+       << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+       << "    " << grayVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY)\n"
+       << "elif len(" << inVar << ".shape) == 3:\n"
+       << "    " << grayVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "else:\n"
+       << "    " << grayVar << " = " << inVar << "\n"
+       << "if " << grayVar << ".dtype != np.uint8:\n"
+       << "    " << grayVar << " = " << grayVar << ".astype(np.uint8)\n"
+       << outVar << " = cv2.applyColorMap(" << grayVar << ", " << spec.pyName << ")";
     return ss.str();
 }
 
@@ -632,21 +711,43 @@ std::string FitLineOp::GetPrincipleDoc() const
 
 bool FitLineOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
+    ClearResults();
+    if (input.empty())
+    {
+        errorMsg = "输入图像为空";
+        return false;
+    }
 
     int distTypeIdx = _params[0].GetInt();
     int cvDist = (distTypeIdx == 1 ? cv::DIST_L1 : (distTypeIdx == 2 ? cv::DIST_HUBER : cv::DIST_L2));
 
     cv::Mat gray;
-    if (input.channels() > 1)
+    if (input.channels() == 4)
+    {
+        cv::cvtColor(input, output, cv::COLOR_BGRA2BGR);
+        cv::cvtColor(input, gray, cv::COLOR_BGRA2GRAY);
+    }
+    else if (input.channels() == 3)
     {
         output = input.clone();
         cv::cvtColor(input, gray, cv::COLOR_BGR2GRAY);
     }
     else
     {
-        cv::cvtColor(input, output, cv::COLOR_GRAY2BGR);
-        gray = input;
+        cv::Mat u8Gray = input;
+        if (input.depth() != CV_8U)
+        {
+            input.convertTo(u8Gray, CV_8U);
+        }
+        cv::cvtColor(u8Gray, output, cv::COLOR_GRAY2BGR);
+        gray = u8Gray;
+    }
+
+    if (gray.depth() != CV_8U)
+    {
+        cv::Mat gray8u;
+        gray.convertTo(gray8u, CV_8U);
+        gray = gray8u;
     }
 
     try
@@ -656,21 +757,47 @@ bool FitLineOp::Process(const cv::Mat& input, cv::Mat& output, std::string& erro
 
         if (pts.size() < 2)
         {
-            errorMsg = "图像中无足够的前景非零像素点进行拟合";
-            return true;
+            errorMsg = "图像中无足够的前景非零像素点进行拟合 (至少需要 2 个点)";
+            return false;
         }
 
         cv::Vec4f line;
         cv::fitLine(pts, line, cvDist, 0, 0.01, 0.01);
 
-        float vx = line[0], vy = line[1], x0 = line[2], y0 = line[3];
-        int lefty = static_cast<int>((-x0 * vy / vx) + y0);
-        int righty = static_cast<int>(((output.cols - x0) * vy / vx) + y0);
+        float vx = line[0];
+        float vy = line[1];
+        float x0 = line[2];
+        float y0 = line[3];
 
-        cv::line(output, cv::Point(0, lefty), cv::Point(output.cols, righty), cv::Scalar(0, 255, 255), 2, cv::LINE_AA);
+        // 利用单位方向向量延伸至图像外包围并裁剪到画幅内，避免垂直直线 (vx≈0) 除零溢出
+        double span = static_cast<double>(std::max(output.cols, output.rows)) * 2.0;
+        cv::Point p1(cvRound(static_cast<double>(x0) - static_cast<double>(vx) * span),
+                     cvRound(static_cast<double>(y0) - static_cast<double>(vy) * span));
+        cv::Point p2(cvRound(static_cast<double>(x0) + static_cast<double>(vx) * span),
+                     cvRound(static_cast<double>(y0) + static_cast<double>(vy) * span));
+
+        if (cv::clipLine(cv::Size(output.cols, output.rows), p1, p2))
+        {
+            cv::line(output, p1, p2, cv::Scalar(0, 255, 255), 2, cv::LINE_AA);
+        }
+
+        double angleDeg = std::atan2(static_cast<double>(vy), static_cast<double>(vx)) * 180.0 / CV_PI;
+        AddResult("line.vx", "方向向量 X (vx)", static_cast<double>(vx));
+        AddResult("line.vy", "方向向量 Y (vy)", static_cast<double>(vy));
+        AddResult("line.x0", "参考点 X0", static_cast<double>(x0), "px");
+        AddResult("line.y0", "参考点 Y0", static_cast<double>(y0), "px");
+        AddResult("line.angle", "直线倾角", angleDeg, "deg");
+        AddResult("line.pointCount", "拟合点数", static_cast<int64_t>(pts.size()));
 
         std::stringstream ss;
-        ss << "FitLine: k=" << (vx != 0 ? (vy / vx) : 0.0f) << " pts:" << pts.size();
+        if (std::abs(vx) < 1e-5f)
+        {
+            ss << "FitLine: vertical pts:" << pts.size();
+        }
+        else
+        {
+            ss << "FitLine: k=" << (vy / vx) << " pts:" << pts.size();
+        }
         cv::putText(output, ss.str(), cv::Point(20, 30), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 255, 0), 2);
         return true;
     }
@@ -685,19 +812,27 @@ std::string FitLineOp::GenerateCppCode(const std::string& inVar, const std::stri
 {
     int distTypeIdx = _params[0].GetInt();
     std::string distStr = (distTypeIdx == 1 ? "cv::DIST_L1" : (distTypeIdx == 2 ? "cv::DIST_HUBER" : "cv::DIST_L2"));
+    std::string grayVar = outVar + "_gray";
     std::stringstream ss;
     ss << "// 亚像素直线拟合\n"
-       << "cv::Mat gray;\n"
-       << "if (" << inVar << ".channels() > 1) cv::cvtColor(" << inVar << ", gray, cv::COLOR_BGR2GRAY);\n"
-       << "else gray = " << inVar << ";\n"
+       << "cv::Mat " << grayVar << ";\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGRA2GRAY); cv::cvtColor(" << inVar << ", " << outVar << ", cv::COLOR_BGRA2BGR); }\n"
+       << "else if (" << inVar << ".channels() == 3) { cv::cvtColor(" << inVar << ", " << grayVar << ", cv::COLOR_BGR2GRAY); " << outVar << " = " << inVar << ".clone(); }\n"
+       << "else { " << grayVar << " = " << inVar << "; cv::cvtColor(" << grayVar << ", " << outVar << ", cv::COLOR_GRAY2BGR); }\n"
        << "std::vector<cv::Point> pts;\n"
-       << "cv::findNonZero(gray, pts);\n"
-       << "cv::Vec4f line;\n"
-       << "cv::fitLine(pts, line, " << distStr << ", 0, 0.01, 0.01);\n"
-       << "cv::cvtColor(gray, " << outVar << ", cv::COLOR_GRAY2BGR);\n"
-       << "float vx = line[0], vy = line[1], x0 = line[2], y0 = line[3];\n"
-       << "int lefty = (-x0 * vy / vx) + y0, righty = ((gray.cols - x0) * vy / vx) + y0;\n"
-       << "cv::line(" << outVar << ", cv::Point(0, lefty), cv::Point(gray.cols, righty), cv::Scalar(0, 255, 255), 2);";
+       << "cv::findNonZero(" << grayVar << ", pts);\n"
+       << "if (pts.size() >= 2)\n"
+       << "{\n"
+       << "    cv::Vec4f line;\n"
+       << "    cv::fitLine(pts, line, " << distStr << ", 0, 0.01, 0.01);\n"
+       << "    double span = static_cast<double>(std::max(" << outVar << ".cols, " << outVar << ".rows)) * 2.0;\n"
+       << "    cv::Point p1(cvRound(line[2] - line[0] * span), cvRound(line[3] - line[1] * span));\n"
+       << "    cv::Point p2(cvRound(line[2] + line[0] * span), cvRound(line[3] + line[1] * span));\n"
+       << "    if (cv::clipLine(" << outVar << ".size(), p1, p2))\n"
+       << "    {\n"
+       << "        cv::line(" << outVar << ", p1, p2, cv::Scalar(0, 255, 255), 2, cv::LINE_AA);\n"
+       << "    }\n"
+       << "}";
     return ss.str();
 }
 
@@ -705,16 +840,28 @@ std::string FitLineOp::GeneratePythonCode(const std::string& inVar, const std::s
 {
     int distTypeIdx = _params[0].GetInt();
     std::string distStr = (distTypeIdx == 1 ? "cv2.DIST_L1" : (distTypeIdx == 2 ? "cv2.DIST_HUBER" : "cv2.DIST_L2"));
+    std::string grayVar = "gray_" + outVar;
     std::stringstream ss;
     ss << "# 亚像素直线拟合\n"
-       << "gray = " << inVar << " if len(" << inVar << ".shape) == 2 else cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
-       << "pts = cv2.findNonZero(gray)\n"
-       << "line = cv2.fitLine(pts, " << distStr << ", 0, 0.01, 0.01)\n"
-       << "[vx, vy, x, y] = line\n"
-       << "lefty = int((-x * vy / vx) + y)\n"
-       << "righty = int(((gray.shape[1] - x) * vy / vx) + y)\n"
-       << outVar << " = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)\n"
-       << "cv2.line(" << outVar << ", (0, lefty), (gray.shape[1], righty), (0, 255, 255), 2)";
+       << "if len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4:\n"
+       << "    " << grayVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2GRAY)\n"
+       << "    " << outVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2BGR)\n"
+       << "elif len(" << inVar << ".shape) == 3:\n"
+       << "    " << grayVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "    " << outVar << " = " << inVar << ".copy()\n"
+       << "else:\n"
+       << "    " << grayVar << " = " << inVar << "\n"
+       << "    " << outVar << " = cv2.cvtColor(" << grayVar << ", cv2.COLOR_GRAY2BGR)\n"
+       << "pts = cv2.findNonZero(" << grayVar << ")\n"
+       << "if pts is not None and len(pts) >= 2:\n"
+       << "    vx, vy, x0, y0 = cv2.fitLine(pts, " << distStr << ", 0, 0.01, 0.01).flatten()\n"
+       << "    h, w = " << outVar << ".shape[:2]\n"
+       << "    span = max(w, h) * 2.0\n"
+       << "    p1 = (int(round(float(x0 - vx * span))), int(round(float(y0 - vy * span))))\n"
+       << "    p2 = (int(round(float(x0 + vx * span))), int(round(float(y0 + vy * span))))\n"
+       << "    ok, cp1, cp2 = cv2.clipLine((0, 0, w, h), p1, p2)\n"
+       << "    if ok:\n"
+       << "        cv2.line(" << outVar << ", cp1, cp2, (0, 255, 255), 2, cv2.LINE_AA)";
     return ss.str();
 }
 
@@ -759,32 +906,73 @@ std::string InpaintOp::GetPrincipleDoc() const
 
 bool InpaintOp::Process(const cv::Mat& input, cv::Mat& output, std::string& errorMsg)
 {
-    if (input.empty()) { errorMsg = "输入图像为空"; return false; }
+    if (input.empty())
+    {
+        errorMsg = "输入图像为空";
+        return false;
+    }
 
-    int radius = _params[0].GetInt();
+    int radius = std::max(1, _params[0].GetInt());
+    int methodIdx = _params[1].GetInt();
     int k = (radius % 2 == 0) ? (radius + 1) : radius;
     k = std::max(3, k);
 
-    cv::Mat bgrImg = input;
-    if (input.channels() == 1) cv::cvtColor(input, bgrImg, cv::COLOR_GRAY2BGR);
+    cv::Mat src8u = input;
+    if (src8u.depth() != CV_8U)
+    {
+        input.convertTo(src8u, CV_8U);
+    }
+
+    cv::Mat workImg;
+    if (src8u.channels() == 4)
+    {
+        cv::cvtColor(src8u, workImg, cv::COLOR_BGRA2BGR);
+    }
+    else if (src8u.channels() == 1)
+    {
+        cv::cvtColor(src8u, workImg, cv::COLOR_GRAY2BGR);
+    }
+    else
+    {
+        workImg = src8u;
+    }
 
     try
     {
-        // 1. 自动提取高光瑕疵/划痕遮罩 (亮斑或边缘)
+        // 1. 自动提取高光瑕疵/划痕遮罩
         cv::Mat gray, mask;
-        cv::cvtColor(bgrImg, gray, cv::COLOR_BGR2GRAY);
+        cv::cvtColor(workImg, gray, cv::COLOR_BGR2GRAY);
         cv::threshold(gray, mask, 245, 255, cv::THRESH_BINARY);
 
-        // 2. 膨胀瑕疵区域
+        // 2. 适度膨胀瑕疵区域以覆盖边缘光晕
         cv::Mat dilatedMask;
         cv::dilate(mask, dilatedMask, cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(k, k)));
 
-        // 3. 利用中值与双边平滑修补
+#if defined(HAVE_OPENCV_PHOTO)
+        // 3. 调用 OpenCV 真实修复算法 (TELEA 或 NS)
+        int cvMethod = (methodIdx == 1) ? cv::INPAINT_NS : cv::INPAINT_TELEA;
+        cv::inpaint(workImg, dilatedMask, output, static_cast<double>(radius), cvMethod);
+#else
+        // 精简 OpenCV 构建未包含 photo 模块时的平滑修复兜底路径
+        output = workImg.clone();
         cv::Mat smoothed;
-        cv::medianBlur(bgrImg, smoothed, k);
-
-        output = bgrImg.clone();
-        smoothed.copyTo(output, dilatedMask);
+        if (methodIdx == 1)
+        {
+            cv::Mat filled = workImg.clone();
+            const int iterCount = std::max(3, radius * 2);
+            for (int iter = 0; iter < iterCount; ++iter)
+            {
+                cv::GaussianBlur(filled, smoothed, cv::Size(k, k), 0);
+                smoothed.copyTo(filled, dilatedMask);
+            }
+            filled.copyTo(output, dilatedMask);
+        }
+        else
+        {
+            cv::medianBlur(workImg, smoothed, k);
+            smoothed.copyTo(output, dilatedMask);
+        }
+#endif
         return true;
     }
     catch (const cv::Exception& e)
@@ -796,32 +984,47 @@ bool InpaintOp::Process(const cv::Mat& input, cv::Mat& output, std::string& erro
 
 std::string InpaintOp::GenerateCppCode(const std::string& inVar, const std::string& outVar) const
 {
-    int radius = _params[0].GetInt();
+    int radius = std::max(1, _params[0].GetInt());
     int methodIdx = _params[1].GetInt();
-    std::string methodStr = (methodIdx == 0 ? "cv::INPAINT_TELEA" : "cv::INPAINT_NS");
+    std::string methodStr = (methodIdx == 1 ? "cv::INPAINT_NS" : "cv::INPAINT_TELEA");
+    int k = (radius % 2 == 0) ? (radius + 1) : radius;
+    k = std::max(3, k);
+    std::string workVar = outVar + "_src";
+    std::string grayVar = outVar + "_gray";
+    std::string maskVar = outVar + "_mask";
 
     std::stringstream ss;
     ss << "// 图像无痕修复去划痕\n"
-       << "cv::Mat mask;\n"
-       << "cv::Mat gray;\n"
-       << "if (" << inVar << ".channels() > 1) cv::cvtColor(" << inVar << ", gray, cv::COLOR_BGR2GRAY);\n"
-       << "else gray = " << inVar << ";\n"
-       << "cv::threshold(gray, mask, 245, 255, cv::THRESH_BINARY); // 自动瑕疵掩码\n"
-       << "cv::inpaint(" << inVar << ", mask, " << outVar << ", " << radius << ", " << methodStr << ");";
+       << "cv::Mat " << workVar << ";\n"
+       << "if (" << inVar << ".channels() == 4) { cv::cvtColor(" << inVar << ", " << workVar << ", cv::COLOR_BGRA2BGR); }\n"
+       << "else { " << workVar << " = " << inVar << "; }\n"
+       << "cv::Mat " << grayVar << ", " << maskVar << ";\n"
+       << "if (" << workVar << ".channels() > 1) { cv::cvtColor(" << workVar << ", " << grayVar << ", cv::COLOR_BGR2GRAY); }\n"
+       << "else { " << grayVar << " = " << workVar << "; }\n"
+       << "cv::threshold(" << grayVar << ", " << maskVar << ", 245, 255, cv::THRESH_BINARY);\n"
+       << "cv::dilate(" << maskVar << ", " << maskVar << ", cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(" << k << ", " << k << ")));\n"
+       << "cv::inpaint(" << workVar << ", " << maskVar << ", " << outVar << ", " << radius << ", " << methodStr << ");";
     return ss.str();
 }
 
 std::string InpaintOp::GeneratePythonCode(const std::string& inVar, const std::string& outVar) const
 {
-    int radius = _params[0].GetInt();
+    int radius = std::max(1, _params[0].GetInt());
     int methodIdx = _params[1].GetInt();
-    std::string methodStr = (methodIdx == 0 ? "cv2.INPAINT_TELEA" : "cv2.INPAINT_NS");
+    std::string methodStr = (methodIdx == 1 ? "cv2.INPAINT_NS" : "cv2.INPAINT_TELEA");
+    int k = (radius % 2 == 0) ? (radius + 1) : radius;
+    k = std::max(3, k);
+    std::string workVar = "src_" + outVar;
+    std::string grayVar = "gray_" + outVar;
+    std::string maskVar = "mask_" + outVar;
 
     std::stringstream ss;
     ss << "# 图像无痕修复去划痕\n"
-       << "gray = " << inVar << " if len(" << inVar << ".shape) == 2 else cv2.cvtColor(" << inVar << ", cv2.COLOR_BGR2GRAY)\n"
-       << "_, mask = cv2.threshold(gray, 245, 255, cv2.THRESH_BINARY)\n"
-       << outVar << " = cv2.inpaint(" << inVar << ", mask, " << radius << ", " << methodStr << ")";
+       << workVar << " = cv2.cvtColor(" << inVar << ", cv2.COLOR_BGRA2BGR) if (len(" << inVar << ".shape) == 3 and " << inVar << ".shape[2] == 4) else " << inVar << "\n"
+       << grayVar << " = " << workVar << " if len(" << workVar << ".shape) == 2 else cv2.cvtColor(" << workVar << ", cv2.COLOR_BGR2GRAY)\n"
+       << "_, " << maskVar << " = cv2.threshold(" << grayVar << ", 245, 255, cv2.THRESH_BINARY)\n"
+       << maskVar << " = cv2.dilate(" << maskVar << ", cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (" << k << ", " << k << ")))\n"
+       << outVar << " = cv2.inpaint(" << workVar << ", " << maskVar << ", " << radius << ", " << methodStr << ")";
     return ss.str();
 }
 

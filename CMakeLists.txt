@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(VisionStudio_OpenCV VERSION 1.0.0 LANGUAGES CXX)
+project(VisionStudio VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -104,6 +104,7 @@ set(CORE_SOURCES
     src/core/operators/GeneralOps.cpp
     src/core/operators/RoiFixtureOps.cpp
     src/core/operators/VisionInspectionOps.cpp
+    src/core/operators/FindLineCaliperOp.cpp
     src/core/operators/LogicJudgmentOps.cpp
 )
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../bll/FlowGraph.h"
+#include <QComboBox>
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
@@ -89,6 +90,7 @@ private:
     FlowGraph* _graph = nullptr;
     QGraphicsScene* _scene = nullptr;
     QGraphicsView* _view = nullptr;
+    QComboBox* _comboOrientation = nullptr;
 
     QString _selectedNodeId;
     bool _isRefreshing = false;
